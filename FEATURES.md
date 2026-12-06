@@ -1,5 +1,7 @@
 # `my_retreat_nest` — Feature Summary
 
+> Historical overview. Routes, serializers, and `docs/api-contract.md` are the source of truth; this file may lag behind the code.
+
 **RESTful API backend** built with **Rust + Axum + SeaORM + PostgreSQL** for a retreat/hotel booking and management platform.
 
 ---

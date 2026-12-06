@@ -72,6 +72,7 @@ async fn create_users(
 
 async fn list_users(
     State(state): State<AppState>,
+    AuthAdmin(_): AuthAdmin,
     Query(filter): Query<UserFilter>,
 ) -> Result<Response<Body>, Response<Body>> {
     let mut query = UserEntity::find();
@@ -201,8 +202,16 @@ async fn list_users(
 
 async fn get_user(
     State(state): State<AppState>,
+    AuthUserOrAdmin(auth): AuthUserOrAdmin,
     Path(user_id): Path<i64>,
 ) -> Result<Response<Body>, Response<Body>> {
+    if !auth.is_admin() && auth.user_id() != user_id {
+        return Err(to_error_response_with_message(
+            "You can only view your own profile.",
+            StatusCode::FORBIDDEN,
+        ));
+    }
+
     // Query a single record
     let instance = UserEntity::find()
         .filter(UserColumn::UserId.eq(user_id))
