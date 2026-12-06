@@ -1,4 +1,4 @@
-use crate::{entities_helper::RetreatReviewModel, map_fields, utils::serializer::deserialize_some};
+use crate::{entities_helper::RetreatReviewModel, utils::serializer::deserialize_some};
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
@@ -13,19 +13,21 @@ pub struct ReadRetreatReviewSerializer {
     review_id: i64,
     retreat_id: i64,
     user_id: i64,
+    user_name: String,
     rating: f64,
-    review: Option<String>
+    review: Option<String>,
 }
 
-impl From<RetreatReviewModel> for ReadRetreatReviewSerializer {
-    fn from(value: RetreatReviewModel) -> Self {
-        map_fields!(value, ReadRetreatReviewSerializer, {
-            review_id,
-            retreat_id,
-            user_id,
-            rating,
-            review
-        })
+impl ReadRetreatReviewSerializer {
+    pub fn from_model(value: RetreatReviewModel, user_name: String) -> Self {
+        Self {
+            review_id: value.review_id,
+            retreat_id: value.retreat_id,
+            user_id: value.user_id,
+            user_name,
+            rating: value.rating,
+            review: value.review,
+        }
     }
 }
 

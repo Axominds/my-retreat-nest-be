@@ -5,7 +5,6 @@ pub struct Env {
     pub server_host: String,
     pub server_port: String,
     pub database_url: String,
-    pub password_salt: String,
     pub jwt_access_key: String,
     pub jwt_access_lifetime_in_min: u64,
     pub jwt_refresh_key: String,
@@ -43,7 +42,6 @@ impl Env {
             server_host: env::var("SERVER_HOST").expect("SERVER_HOST not set"),
             server_port: env::var("SERVER_PORT").expect("SERVER_PORT not set"),
             database_url: env::var("DATABASE_URL").expect("DATABASE_URL not set"),
-            password_salt: env::var("PASSWORD_SALT").expect("PASSWORD_SALT not set"),
             jwt_access_key: env::var("JWT_ACCESS_KEY").expect("JWT_ACCESS_KEY not set"),
             jwt_access_lifetime_in_min: env::var("JWT_ACCESS_LIFETIME_IN_MIN")
                 .expect("JWT_ACCESS_LIFETIME_IN_MIN not set")

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use axum::{
     Json, Router,
     body::Body,
@@ -15,7 +17,7 @@ use validator::Validate;
 use crate::{
     entities_helper::{
         RetreatColumn, RetreatEntity, RetreatReviewActiveModel, RetreatReviewColumn,
-        RetreatReviewEntity, RetreatReviewModel,
+        RetreatReviewEntity, RetreatReviewModel, UserColumn, UserEntity, UserModel,
     },
     serializers::{
         pagination::{Paginate, Pagination, PaginationMeta},
@@ -65,11 +67,11 @@ async fn create_retreat_review(
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
-    // convert to ReadUserSerializer serializer
-    let serializer: ReadRetreatReviewSerializer = active_model
+    let model: RetreatReviewModel = active_model
         .try_into_model()
-        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .into();
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
+    let serializer: ReadRetreatReviewSerializer =
+        ReadRetreatReviewSerializer::from_model(model, user.name);
 
     Ok(CustomResponse::<ReadRetreatReviewSerializer, ()>::builder(serializer).build())
 }
@@ -98,9 +100,31 @@ async fn list_retreat_review(
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
-    // Convert model to serializer
-    let serializers: Vec<ReadRetreatReviewSerializer> =
-        instances.into_iter().map(|model| model.into()).collect();
+    let user_ids: Vec<i64> = instances.iter().map(|model| model.user_id).collect();
+    let users: Vec<UserModel> = if user_ids.is_empty() {
+        Vec::new()
+    } else {
+        UserEntity::find()
+            .filter(UserColumn::UserId.is_in(user_ids))
+            .all(&state.database)
+            .await
+            .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
+    };
+    let user_names: HashMap<i64, String> = users
+        .into_iter()
+        .map(|user| (user.user_id, user.name))
+        .collect();
+
+    let serializers: Vec<ReadRetreatReviewSerializer> = instances
+        .into_iter()
+        .map(|model| {
+            let user_name = user_names
+                .get(&model.user_id)
+                .cloned()
+                .unwrap_or_else(|| "Unknown user".to_string());
+            ReadRetreatReviewSerializer::from_model(model, user_name)
+        })
+        .collect();
 
     let total: u64 = RetreatReviewEntity::find()
         .filter(RetreatReviewColumn::RetreatId.eq(retreat_id))
@@ -159,8 +183,8 @@ async fn update_retreat_review(
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
-    // Convert to serializer
-    let serializer: ReadRetreatReviewSerializer = instance.into();
+    let serializer: ReadRetreatReviewSerializer =
+        ReadRetreatReviewSerializer::from_model(instance, user.name);
 
     Ok(CustomResponse::<ReadRetreatReviewSerializer, ()>::builder(serializer).build())
 }
