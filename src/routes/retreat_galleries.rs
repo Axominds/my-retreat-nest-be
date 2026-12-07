@@ -3,7 +3,7 @@ use std::error::Error;
 use axum::{
     Router,
     body::{Body, Bytes},
-    extract::{Multipart, Path, Query, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Response,
     routing::{delete, get, patch, post},
@@ -30,6 +30,7 @@ use crate::{
         storage::{
             read_retreat_gallery_with_headers, remove_retreat_gallery, store_retreat_gallery,
         },
+        uploads::{MAX_UPLOAD_REQUEST_BYTES, read_image_field, upload_error_response},
     },
 };
 
@@ -57,7 +58,9 @@ async fn create_retreat_gallery(
     let mut image_path: String = "".to_string();
     let mut gallery_category_id: Option<i64> = None;
 
-    while let Some(field) = multipart.next_field().await.unwrap_or(None) {
+    while let Some(field) = multipart.next_field().await.map_err(|_| {
+        to_error_response_with_message("Failed to read uploaded file.", StatusCode::BAD_REQUEST)
+    })? {
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
             "caption" => {
@@ -66,13 +69,21 @@ async fn create_retreat_gallery(
                 }
             }
             "image" => {
-                let file_name: String = field.file_name().unwrap().to_string();
-                let file_content: Bytes = field.bytes().await.unwrap();
-                image_path = store_retreat_gallery(file_content, file_name, None).await;
+                let image = read_image_field(field)
+                    .await
+                    .map_err(upload_error_response)?;
+                image_path = store_retreat_gallery(image, None)
+                    .await
+                    .map_err(upload_error_response)?;
             }
             "gallery_category_id" => {
                 if let Ok(value) = field.text().await {
-                    let gallery_category_id_i64 = value.parse::<i64>().unwrap();
+                    let gallery_category_id_i64 = value.parse::<i64>().map_err(|_| {
+                        to_error_response_with_message(
+                            "Invalid gallery category.",
+                            StatusCode::BAD_REQUEST,
+                        )
+                    })?;
                     GalleryCategoriesEntity::find()
                         .filter(
                             GalleryCategoriesColumn::GalleryCategoryId.eq(gallery_category_id_i64),
@@ -92,6 +103,13 @@ async fn create_retreat_gallery(
             }
             _ => {}
         }
+    }
+
+    if image_path.is_empty() {
+        return Err(to_error_response_with_message(
+            "Image file is required.",
+            StatusCode::BAD_REQUEST,
+        ));
     }
 
     let gallery_category_id = gallery_category_id.ok_or_else(|| {
@@ -204,7 +222,9 @@ async fn update_retreat_gallery(
     // Convert to ActiveModel for editing
     let mut active_model: RetreatGalleriesActiveModel = instance.into_active_model();
 
-    while let Some(field) = multipart.next_field().await.unwrap_or(None) {
+    while let Some(field) = multipart.next_field().await.map_err(|_| {
+        to_error_response_with_message("Failed to read uploaded file.", StatusCode::BAD_REQUEST)
+    })? {
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
             "caption" => {
@@ -214,15 +234,22 @@ async fn update_retreat_gallery(
                 }
             }
             "image" => {
-                let file_name: String = field.file_name().unwrap().to_string();
-                let file_content: Bytes = field.bytes().await.unwrap();
-                let image_path: String =
-                    store_retreat_gallery(file_content, file_name, Some(image_path.clone())).await;
+                let image = read_image_field(field)
+                    .await
+                    .map_err(upload_error_response)?;
+                let image_path = store_retreat_gallery(image, Some(image_path.clone()))
+                    .await
+                    .map_err(upload_error_response)?;
                 active_model.image_path = Set(image_path);
             }
             "gallery_category_id" => {
                 if let Ok(value) = field.text().await {
-                    let gallery_category_id_i64 = value.parse::<i64>().unwrap();
+                    let gallery_category_id_i64 = value.parse::<i64>().map_err(|_| {
+                        to_error_response_with_message(
+                            "Invalid gallery category.",
+                            StatusCode::BAD_REQUEST,
+                        )
+                    })?;
                     GalleryCategoriesEntity::find()
                         .filter(
                             GalleryCategoriesColumn::GalleryCategoryId.eq(gallery_category_id_i64),
@@ -315,10 +342,7 @@ async fn get_gallery_image(
     let (bytes, headers) = match result {
         Ok(v) => v,
         Err(e) => {
-            return Err(to_error_response_with_message(
-                &e.to_string(),
-                StatusCode::INTERNAL_SERVER_ERROR,
-            ));
+            return Err(to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR));
         }
     };
 
@@ -339,7 +363,7 @@ pub fn retreat_gallery_router() -> Router<AppState> {
     let router = Router::new()
         .route(
             "/retreats/{retreat_id}/galleries/",
-            post(create_retreat_gallery),
+            post(create_retreat_gallery).layer(DefaultBodyLimit::max(MAX_UPLOAD_REQUEST_BYTES)),
         )
         .route(
             "/retreats/{retreat_id}/galleries/",
@@ -347,7 +371,7 @@ pub fn retreat_gallery_router() -> Router<AppState> {
         )
         .route(
             "/retreats/{retreat_id}/galleries/{gallery_id}/",
-            patch(update_retreat_gallery),
+            patch(update_retreat_gallery).layer(DefaultBodyLimit::max(MAX_UPLOAD_REQUEST_BYTES)),
         )
         .route(
             "/retreats/{retreat_id}/galleries/{gallery_id}/",

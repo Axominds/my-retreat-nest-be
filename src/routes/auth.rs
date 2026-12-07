@@ -14,9 +14,9 @@ use validator::Validate;
 
 use crate::{
     entities_helper::{
-        AdminUserColumn, AdminUserEntity, PasswordResetTokenActiveModel,
-        PasswordResetTokenColumn, PasswordResetTokenEntity, RetreatUserColumn, RetreatUserEntity,
-        UserColumn, UserEntity, UserModel,
+        AdminUserColumn, AdminUserEntity, PasswordResetTokenActiveModel, PasswordResetTokenColumn,
+        PasswordResetTokenEntity, RetreatUserColumn, RetreatUserEntity, UserColumn, UserEntity,
+        UserModel,
     },
     serializers::auth::{
         ForgotPasswordSerializer, LoginResponseSerializer, LoginSerializer, RefreshSerializer,
@@ -26,9 +26,19 @@ use crate::{
     utils::{
         jwt::{generate_access_token, generate_refresh_token, get_refresh_token_claim},
         password::{check_password, create_password},
-        response::{to_error_response, to_error_response_with_message, CustomResponse},
+        response::{CustomResponse, to_error_response, to_error_response_with_message},
     },
 };
+
+const INVALID_CREDENTIALS_MESSAGE: &str = "Invalid email or password.";
+
+/// A valid Argon2id hash used only to keep the unknown-email path as expensive
+/// as the wrong-password path. The password itself is never accepted.
+const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$QkJCQkJCQkJCQkJCQkJCQg$eY9cFl6BRDg10C1B9RMs9L3tkidb/+B8Agyc1QALH5w";
+
+fn invalid_credentials_response() -> Response<Body> {
+    to_error_response_with_message(INVALID_CREDENTIALS_MESSAGE, StatusCode::UNAUTHORIZED)
+}
 
 async fn login(
     State(state): State<AppState>,
@@ -38,22 +48,27 @@ async fn login(
         .validate()
         .map_err(|e| to_error_response(e, StatusCode::BAD_REQUEST))?;
 
-    let instance: UserModel = UserEntity::find()
+    let instance: Option<UserModel> = UserEntity::find()
         .filter(UserColumn::Email.eq(payload.email))
         .one(&state.database)
         .await
-        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| to_error_response_with_message("User not found.", StatusCode::NOT_FOUND))?;
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
+
+    let Some(instance) = instance else {
+        // Keep the unknown-email path close to the wrong-password path so the
+        // response time does not confirm whether the account exists.
+        if let Err(error) = check_password(&payload.password, DUMMY_PASSWORD_HASH).await {
+            tracing::error!(error = %error, "Dummy password verification failed");
+        }
+        return Err(invalid_credentials_response());
+    };
 
     let password_matched: bool = check_password(&payload.password, &instance.password)
         .await
-        .map_err(|e| to_error_response(e, StatusCode::BAD_REQUEST))?;
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     if !password_matched {
-        return Ok(CustomResponse::<(), ()>::builder({})
-            .message("Invalid Password!")
-            .status_code(StatusCode::BAD_REQUEST)
-            .build());
+        return Err(invalid_credentials_response());
     }
 
     match payload.login_type.as_str() {
@@ -65,10 +80,7 @@ async fn login(
                 .await
                 .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
                 .ok_or_else(|| {
-                    to_error_response_with_message(
-                        "Not an admin user.",
-                        StatusCode::FORBIDDEN,
-                    )
+                    to_error_response_with_message("Not an admin user.", StatusCode::FORBIDDEN)
                 })?;
         }
         "retreat" => {
@@ -78,10 +90,7 @@ async fn login(
                 .await
                 .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
                 .ok_or_else(|| {
-                    to_error_response_with_message(
-                        "Not a retreat user.",
-                        StatusCode::FORBIDDEN,
-                    )
+                    to_error_response_with_message("Not a retreat user.", StatusCode::FORBIDDEN)
                 })?;
         }
         _ => {
@@ -239,9 +248,7 @@ async fn reset_password(
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| {
-            to_error_response_with_message("User not found.", StatusCode::NOT_FOUND)
-        })?;
+        .ok_or_else(|| to_error_response_with_message("User not found.", StatusCode::NOT_FOUND))?;
 
     let mut user_active_model = user.into_active_model();
     user_active_model.password = Set(hashed_password);
@@ -270,4 +277,36 @@ pub fn auth_router() -> Router<AppState> {
         .route("/auth/forgot-password/", post(forgot_password))
         .route("/auth/reset-password/", post(reset_password));
     return router;
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::to_bytes;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn dummy_password_hash_is_valid_argon2() {
+        assert!(
+            check_password("not-the-dummy-password", DUMMY_PASSWORD_HASH)
+                .await
+                .is_ok()
+        );
+        assert!(
+            !check_password("not-the-dummy-password", DUMMY_PASSWORD_HASH)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_credentials_response_is_generic_and_unauthorized() {
+        let response = invalid_credentials_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(body.contains(INVALID_CREDENTIALS_MESSAGE));
+        assert!(!body.contains("User not found"));
+        assert!(!body.contains("Invalid Password"));
+    }
 }

@@ -1,26 +1,25 @@
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Multipart, Path, Query, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{HeaderMap, Response, StatusCode},
     routing::{delete, get, patch, post},
 };
+use sea_orm::sea_query::{Expr, SimpleExpr, extension::postgres::PgExpr};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, ExprTrait, IntoActiveModel,
     Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait, TryIntoModel,
 };
-use sea_orm::sea_query::{Expr, SimpleExpr, extension::postgres::PgExpr};
-use std::borrow::Cow;
 use serde::Deserialize;
+use std::borrow::Cow;
 use validator::Validate;
 
 use crate::{
     entities_helper::{
-        AmenityColumn, AmenityEntity, AmenityModel, RetreatActiveModel,
-        RetreatAmenityActiveModel, RetreatAmenityColumn, RetreatAmenityEntity,
-        RetreatColumn, RetreatEntity, RetreatModel, RetreatReviewColumn,
-        RetreatReviewEntity, RetreatUserActiveModel, RetreatUserColumn, RetreatUserEntity,
-        RetreatUserModel, UserActiveModel, UserColumn, UserEntity, UserModel,
+        AmenityColumn, AmenityEntity, AmenityModel, RetreatActiveModel, RetreatAmenityActiveModel,
+        RetreatAmenityColumn, RetreatAmenityEntity, RetreatColumn, RetreatEntity, RetreatModel,
+        RetreatReviewColumn, RetreatReviewEntity, RetreatUserActiveModel, RetreatUserColumn,
+        RetreatUserEntity, RetreatUserModel, UserActiveModel, UserColumn, UserEntity, UserModel,
     },
     env::ENV,
     serializers::{
@@ -42,6 +41,7 @@ use crate::{
         response::{CustomResponse, to_error_response, to_error_response_with_message},
         storage::{self, read_image_with_headers},
         tenant::{TenantResolveError, resolve_tenant_slug},
+        uploads::{MAX_UPLOAD_REQUEST_BYTES, read_image_field, upload_error_response},
     },
 };
 
@@ -89,10 +89,12 @@ async fn create_retreat(
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
     let mut serializer: ReadRetreatSerializer = saved_retreat.into();
     serializer.amenities = Vec::new();
-    Ok(CustomResponse::<ReadRetreatSerializer, ()>::builder(serializer)
-        .message("Retreat created successfully.")
-        .status_code(StatusCode::CREATED)
-        .build())
+    Ok(
+        CustomResponse::<ReadRetreatSerializer, ()>::builder(serializer)
+            .message("Retreat created successfully.")
+            .status_code(StatusCode::CREATED)
+            .build(),
+    )
 }
 
 async fn list_retreats(
@@ -153,12 +155,12 @@ async fn list_retreats(
                 ));
             }
         };
-    let geo_center: Option<(f64, f64)> = geo_filter
-        .map(|(lat, lng, _)| (lat, lng))
-        .or_else(|| match (filter.latitude, filter.longitude) {
+    let geo_center: Option<(f64, f64)> = geo_filter.map(|(lat, lng, _)| (lat, lng)).or_else(|| {
+        match (filter.latitude, filter.longitude) {
             (Some(lat), Some(lng)) => Some((lat, lng)),
             _ => None,
-        });
+        }
+    });
 
     let mut query = RetreatEntity::find();
 
@@ -170,8 +172,7 @@ async fn list_retreats(
         query = query.filter(
             Expr::col(RetreatColumn::Name)
                 .ilike(format!("%{}%", search))
-                .or(Expr::col(RetreatColumn::Slug)
-                    .ilike(format!("%{}%", search))),
+                .or(Expr::col(RetreatColumn::Slug).ilike(format!("%{}%", search))),
         );
     }
 
@@ -253,28 +254,26 @@ async fn list_retreats(
                 Order::Desc,
             );
         }
-        Some("distance") => {
-            match geo_center {
-                Some((lat, lng)) => {
-                    query = query.order_by(
-                        Expr::cust_with_values(
-                            "(6371 * acos(least(1.0, greatest(-1.0, \
+        Some("distance") => match geo_center {
+            Some((lat, lng)) => {
+                query = query.order_by(
+                    Expr::cust_with_values(
+                        "(6371 * acos(least(1.0, greatest(-1.0, \
                                 cos(radians($1)) * cos(radians(retreats.latitude::float8)) * \
                                 cos(radians(retreats.longitude::float8) - radians($2)) + \
                                 sin(radians($1)) * sin(radians(retreats.latitude::float8))))))",
-                            vec![lat, lng],
-                        ),
-                        Order::Asc,
-                    );
-                }
-                None => {
-                    return Err(to_error_response_with_message(
-                        "sort_by=distance requires latitude and longitude.",
-                        StatusCode::BAD_REQUEST,
-                    ));
-                }
+                        vec![lat, lng],
+                    ),
+                    Order::Asc,
+                );
             }
-        }
+            None => {
+                return Err(to_error_response_with_message(
+                    "sort_by=distance requires latitude and longitude.",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+        },
         _ => {
             // Default to closest-first when a radius search is active.
             if let Some((lat, lng, _)) = geo_filter {
@@ -294,7 +293,8 @@ async fn list_retreats(
         }
     }
 
-    let instances: Vec<RetreatModel> = query.clone()
+    let instances: Vec<RetreatModel> = query
+        .clone()
         .limit(filter.limit())
         .offset(filter.offset())
         .all(&state.database)
@@ -346,7 +346,11 @@ async fn list_retreats(
 
     let total: u64 = query.count(&state.database).await.unwrap();
     let pagination_meta = filter.build_meta(total);
-    Ok(CustomResponse::<Vec<ReadRetreatSerializer>, PaginationMeta>::builder(serializers).meta(pagination_meta).build())
+    Ok(
+        CustomResponse::<Vec<ReadRetreatSerializer>, PaginationMeta>::builder(serializers)
+            .meta(pagination_meta)
+            .build(),
+    )
 }
 
 async fn get_retreat(
@@ -354,8 +358,7 @@ async fn get_retreat(
     Path(retreat_id): Path<i64>,
     Query(filter): Query<RetreatFilter>,
 ) -> Result<Response<Body>, Response<Body>> {
-    let mut query = RetreatEntity::find()
-        .filter(RetreatColumn::RetreatId.eq(retreat_id));
+    let mut query = RetreatEntity::find().filter(RetreatColumn::RetreatId.eq(retreat_id));
     if filter.is_published == Some(true) {
         query = query.filter(RetreatColumn::IsPublished.eq(true));
     }
@@ -445,10 +448,12 @@ async fn update_retreat(
     serializer.amenities = load_amenities_for_retreat(&state, retreat_id).await?;
 
     // Return success
-    Ok(CustomResponse::<ReadRetreatSerializer, ()>::builder(serializer)
-        .message("Retreat updated successfully.")
-        .status_code(StatusCode::OK)
-        .build())
+    Ok(
+        CustomResponse::<ReadRetreatSerializer, ()>::builder(serializer)
+            .message("Retreat updated successfully.")
+            .status_code(StatusCode::OK)
+            .build(),
+    )
 }
 
 async fn delete_retreat(
@@ -499,8 +504,7 @@ async fn create_retreat_user(
 
     // Tenant scope: only members of this retreat (owner/manager) may invite.
     // Global admins bypass.
-    let membership =
-        ensure_retreat_membership(&state.database, &principal, retreat_id).await?;
+    let membership = ensure_retreat_membership(&state.database, &principal, retreat_id).await?;
     ensure_team_manager(membership.as_ref())?;
 
     // Check if user exists
@@ -585,8 +589,7 @@ async fn update_retreat_user(
 
     // Tenant scope: only members of this retreat (owner/manager) may change roles.
     // Global admins bypass.
-    let membership =
-        ensure_retreat_membership(&state.database, &principal, retreat_id).await?;
+    let membership = ensure_retreat_membership(&state.database, &principal, retreat_id).await?;
     ensure_team_manager(membership.as_ref())?;
 
     // Ensure the staff member belongs to the retreat
@@ -631,8 +634,7 @@ async fn delete_retreat_user(
 
     // Tenant scope: only members of this retreat (owner/manager) may remove staff.
     // Global admins bypass.
-    let membership =
-        ensure_retreat_membership(&state.database, &principal, retreat_id).await?;
+    let membership = ensure_retreat_membership(&state.database, &principal, retreat_id).await?;
     ensure_team_manager(membership.as_ref())?;
 
     // Ensure retreat exists
@@ -720,18 +722,17 @@ async fn upload_retreat_thumbnail(
         })?;
 
     let mut image_path: Option<String> = None;
-    while let Some(field) = multipart.next_field().await.unwrap_or(None) {
-        if field.name().unwrap_or("") == "image" {
-            let file_name = field.file_name().unwrap().to_string();
-            let file_content = field.bytes().await.unwrap();
+    while let Some(field) = multipart.next_field().await.map_err(|_| {
+        to_error_response_with_message("Failed to read uploaded file.", StatusCode::BAD_REQUEST)
+    })? {
+        if field.name() == Some("image") {
+            let image = read_image_field(field)
+                .await
+                .map_err(upload_error_response)?;
             image_path = Some(
-                storage::store_image(
-                    file_content,
-                    file_name,
-                    "retreat/thumbnail",
-                    instance.thumbnail_image.clone(),
-                )
-                .await,
+                storage::store_image(image, "retreat/thumbnail", instance.thumbnail_image.clone())
+                    .await
+                    .map_err(upload_error_response)?,
             );
         }
     }
@@ -750,9 +751,11 @@ async fn upload_retreat_thumbnail(
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     let serializer: ReadRetreatSerializer = instance.into();
-    Ok(CustomResponse::<ReadRetreatSerializer, ()>::builder(serializer)
-        .message("Thumbnail uploaded successfully.")
-        .build())
+    Ok(
+        CustomResponse::<ReadRetreatSerializer, ()>::builder(serializer)
+            .message("Thumbnail uploaded successfully.")
+            .build(),
+    )
 }
 
 async fn upload_retreat_banner(
@@ -774,18 +777,17 @@ async fn upload_retreat_banner(
         })?;
 
     let mut image_path: Option<String> = None;
-    while let Some(field) = multipart.next_field().await.unwrap_or(None) {
-        if field.name().unwrap_or("") == "image" {
-            let file_name = field.file_name().unwrap().to_string();
-            let file_content = field.bytes().await.unwrap();
+    while let Some(field) = multipart.next_field().await.map_err(|_| {
+        to_error_response_with_message("Failed to read uploaded file.", StatusCode::BAD_REQUEST)
+    })? {
+        if field.name() == Some("image") {
+            let image = read_image_field(field)
+                .await
+                .map_err(upload_error_response)?;
             image_path = Some(
-                storage::store_image(
-                    file_content,
-                    file_name,
-                    "retreat/banner",
-                    instance.banner_image.clone(),
-                )
-                .await,
+                storage::store_image(image, "retreat/banner", instance.banner_image.clone())
+                    .await
+                    .map_err(upload_error_response)?,
             );
         }
     }
@@ -804,9 +806,11 @@ async fn upload_retreat_banner(
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     let serializer: ReadRetreatSerializer = instance.into();
-    Ok(CustomResponse::<ReadRetreatSerializer, ()>::builder(serializer)
-        .message("Banner uploaded successfully.")
-        .build())
+    Ok(
+        CustomResponse::<ReadRetreatSerializer, ()>::builder(serializer)
+            .message("Banner uploaded successfully.")
+            .build(),
+    )
 }
 
 async fn get_retreat_thumbnail_image(
@@ -950,10 +954,12 @@ async fn set_retreat_amenities(
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     let amenities = load_amenities_for_retreat(&state, retreat_id).await?;
-    Ok(CustomResponse::<Vec<ReadAmenitySerializer>, ()>::builder(amenities)
-        .message("Retreat amenities updated successfully.")
-        .status_code(StatusCode::OK)
-        .build())
+    Ok(
+        CustomResponse::<Vec<ReadAmenitySerializer>, ()>::builder(amenities)
+            .message("Retreat amenities updated successfully.")
+            .status_code(StatusCode::OK)
+            .build(),
+    )
 }
 
 async fn validate_retreat(
@@ -1004,7 +1010,10 @@ pub fn retreat_router() -> Router<AppState> {
         .route("/retreats/{retreat_id}/", get(get_retreat))
         .route("/retreats/{retreat_id}/", patch(update_retreat))
         .route("/retreats/{retreat_id}/", delete(delete_retreat))
-        .route("/retreats/{retreat_id}/users/", get(list_retreat_users).post(create_retreat_user))
+        .route(
+            "/retreats/{retreat_id}/users/",
+            get(list_retreat_users).post(create_retreat_user),
+        )
         .route(
             "/retreats/{retreat_id}/users/{retreat_user_id}/",
             patch(update_retreat_user),
@@ -1013,11 +1022,26 @@ pub fn retreat_router() -> Router<AppState> {
             "/retreats/{retreat_id}/users/{retreat_user_id}/",
             delete(delete_retreat_user),
         )
-        .route("/retreats/{retreat_id}/amenities/", get(list_retreat_amenities).put(set_retreat_amenities))
-        .route("/retreats/{retreat_id}/thumbnail/", post(upload_retreat_thumbnail))
-        .route("/retreats/{retreat_id}/thumbnail/image/", get(get_retreat_thumbnail_image))
-        .route("/retreats/{retreat_id}/banner/", post(upload_retreat_banner))
-        .route("/retreats/{retreat_id}/banner/image/", get(get_retreat_banner_image));
+        .route(
+            "/retreats/{retreat_id}/amenities/",
+            get(list_retreat_amenities).put(set_retreat_amenities),
+        )
+        .route(
+            "/retreats/{retreat_id}/thumbnail/",
+            post(upload_retreat_thumbnail).layer(DefaultBodyLimit::max(MAX_UPLOAD_REQUEST_BYTES)),
+        )
+        .route(
+            "/retreats/{retreat_id}/thumbnail/image/",
+            get(get_retreat_thumbnail_image),
+        )
+        .route(
+            "/retreats/{retreat_id}/banner/",
+            post(upload_retreat_banner).layer(DefaultBodyLimit::max(MAX_UPLOAD_REQUEST_BYTES)),
+        )
+        .route(
+            "/retreats/{retreat_id}/banner/image/",
+            get(get_retreat_banner_image),
+        );
     return router;
 }
 

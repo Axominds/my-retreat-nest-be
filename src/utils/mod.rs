@@ -1,3 +1,4 @@
+pub mod cors;
 pub mod extractors;
 pub mod jwt;
 pub mod macros;
@@ -8,3 +9,4 @@ pub mod response;
 pub mod serializer;
 pub mod storage;
 pub mod tenant;
+pub mod uploads;

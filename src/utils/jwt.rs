@@ -63,18 +63,22 @@ pub async fn generate_refresh_token(token_claim: TokenClaim) -> Result<String, B
     Ok(refresh_token)
 }
 
+fn verification_options(max_validity_in_min: u64) -> VerificationOptions {
+    // Tokens must not be accepted before their `nbf`/`iat` time. A small
+    // tolerance covers ordinary clock drift without letting a future-dated
+    // token through. A token is rejected once it is older than the configured
+    // lifetime.
+    VerificationOptions {
+        accept_future: false,
+        time_tolerance: Some(Duration::from_secs(30)),
+        max_validity: Some(Duration::from_mins(max_validity_in_min)),
+        ..Default::default()
+    }
+}
+
 pub async fn get_access_token_claim(access_token: &str) -> Result<TokenClaim, Box<dyn Error>> {
     let h256_access_key: HS256Key = get_access_jwt_key().await;
-
-    let mut options: VerificationOptions = VerificationOptions::default();
-    // Accept tokens that will only be valid in the future.
-    options.accept_future = true;
-    // Accept tokens even if they have expired up to 15 minutes after the deadline,
-    // and/or they will be valid within 15 minutes.
-    // Note that 15 minutes is the default, since it is very common for clocks to be slightly off.
-    options.time_tolerance = Some(Duration::from_mins(0));
-    // Reject tokens if they were issued more than 1 hour ago
-    options.max_validity = Some(Duration::from_hours(1));
+    let options = verification_options(env::ENV.jwt_access_lifetime_in_min);
 
     let claims: JWTClaims<TokenClaim> =
         h256_access_key.verify_token::<TokenClaim>(access_token, Some(options))?;
@@ -83,18 +87,22 @@ pub async fn get_access_token_claim(access_token: &str) -> Result<TokenClaim, Bo
 
 pub async fn get_refresh_token_claim(refresh_token: &str) -> Result<TokenClaim, Box<dyn Error>> {
     let h256_refresh_key: HS256Key = get_refresh_jwt_key().await;
-
-    let mut options: VerificationOptions = VerificationOptions::default();
-    // Accept tokens that will only be valid in the future.
-    options.accept_future = true;
-    // Accept tokens even if they have expired up to 15 minutes after the deadline,
-    // and/or they will be valid within 15 minutes.
-    // Note that 15 minutes is the default, since it is very common for clocks to be slightly off.
-    options.time_tolerance = Some(Duration::from_mins(0));
-    // Reject tokens if they were issued more than 1 hour ago
-    options.max_validity = Some(Duration::from_hours(1));
+    let options = verification_options(env::ENV.jwt_refresh_lifetime_in_min);
 
     let claims: JWTClaims<TokenClaim> =
         h256_refresh_key.verify_token::<TokenClaim>(refresh_token, Some(options))?;
     Ok(claims.custom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_options_reject_future_tokens_and_use_configured_lifetime() {
+        let options = verification_options(10);
+        assert!(!options.accept_future);
+        assert_eq!(options.time_tolerance, Some(Duration::from_secs(30)));
+        assert_eq!(options.max_validity, Some(Duration::from_mins(10)));
+    }
 }

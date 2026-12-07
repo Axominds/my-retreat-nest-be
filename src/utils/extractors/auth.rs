@@ -17,9 +17,20 @@ use crate::{
     state::AppState,
     utils::{
         jwt::get_access_token_claim,
+        middlewares::request_id::current_request_id,
         response::{to_error_response, to_error_response_with_message},
     },
 };
+
+fn internal_auth_error<E: std::fmt::Display>(error: E) -> String {
+    let reference = current_request_id().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    tracing::error!(
+        request_id = %reference,
+        error = %error,
+        "Authentication lookup failed"
+    );
+    format!("An internal error occurred. Reference: {reference}.")
+}
 
 async fn extract_authenticated_user<S>(
     parts: &mut Parts,
@@ -37,12 +48,10 @@ where
             "Missing or invalid Authorization header".to_string(),
         ))?;
 
-    let access_token: &str = auth_header
-        .strip_prefix("Bearer ")
-        .ok_or((
-            StatusCode::UNAUTHORIZED,
-            "Missing or invalid Authorization header".to_string(),
-        ))?;
+    let access_token: &str = auth_header.strip_prefix("Bearer ").ok_or((
+        StatusCode::UNAUTHORIZED,
+        "Missing or invalid Authorization header".to_string(),
+    ))?;
 
     let token_claim: TokenClaim = get_access_token_claim(access_token)
         .await
@@ -54,14 +63,13 @@ where
 
     let state: AppState = (state as &dyn Any)
         .downcast_ref::<AppState>()
+        .cloned()
         .ok_or_else(|| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to type cast app state".to_string(),
+                internal_auth_error("Failed to downcast app state"),
             )
-        })
-        .unwrap()
-        .clone();
+        })?;
 
     let user: UserModel = UserEntity::find()
         .filter(UserColumn::Email.eq(email))
@@ -69,7 +77,7 @@ where
         .filter(UserColumn::Name.eq(name))
         .one(&state.database)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, internal_auth_error(e)))?
         .ok_or_else(|| (StatusCode::NOT_FOUND, "User not found".to_string()))?;
 
     Ok((user, token_claim))
@@ -143,7 +151,7 @@ where
             .filter(AdminUserColumn::UserId.eq(user.user_id))
             .one(&state.database)
             .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, internal_auth_error(e)))?
             .ok_or_else(|| (StatusCode::FORBIDDEN, "Admin access revoked".to_string()))?;
 
         Ok(AuthAdmin(user))
@@ -262,7 +270,7 @@ where
                     .filter(AdminUserColumn::UserId.eq(user.user_id))
                     .one(&state.database)
                     .await
-                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, internal_auth_error(e)))?
                     .ok_or_else(|| (StatusCode::FORBIDDEN, "Admin access revoked".to_string()))?;
 
                 Ok(AuthUserOrAdmin(AuthPrincipal::Admin(user)))
@@ -322,7 +330,7 @@ where
                     .filter(AdminUserColumn::UserId.eq(user.user_id))
                     .one(&state.database)
                     .await
-                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, internal_auth_error(e)))?
                     .ok_or_else(|| (StatusCode::FORBIDDEN, "Admin access revoked".to_string()))?;
                 Ok(AuthAdminOrRetreatUser(AuthPrincipal::Admin(user)))
             }
@@ -331,7 +339,7 @@ where
                     .filter(RetreatUserColumn::UserId.eq(user.user_id))
                     .one(&state.database)
                     .await
-                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, internal_auth_error(e)))?
                     .ok_or_else(|| {
                         (
                             StatusCode::FORBIDDEN,
@@ -388,7 +396,7 @@ where
             .filter(RetreatUserColumn::UserId.eq(user.user_id))
             .one(&state.database)
             .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, internal_auth_error(e)))?
             .ok_or_else(|| {
                 (
                     StatusCode::FORBIDDEN,

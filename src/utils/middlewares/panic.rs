@@ -1,17 +1,33 @@
 use std::any::Any;
 
-use axum::{body::Body, http::{Response, StatusCode}};
+use axum::{
+    body::Body,
+    http::{Response, StatusCode},
+};
+use uuid::Uuid;
 
-use crate::utils::response::CustomResponse;
+use crate::utils::{
+    middlewares::request_id::current_request_id, response::to_error_response_with_message,
+};
 
 pub fn handle_panic(err: Box<dyn Any + Send + 'static>) -> Response<Body> {
-    let message: &str = if let Some(s) = err.downcast_ref::<String>() {
-        &s
-    } else if let Some(s) = err.downcast_ref::<&str>() {
-        s
+    let detail: &str = if let Some(value) = err.downcast_ref::<String>() {
+        value
+    } else if let Some(value) = err.downcast_ref::<&str>() {
+        value
     } else {
-        "Something went wrong."
+        "unknown panic payload"
     };
 
-    return CustomResponse::<(), ()>::builder({}).message(message).status_code(StatusCode::INTERNAL_SERVER_ERROR).build();
+    let reference = current_request_id().unwrap_or_else(|| Uuid::new_v4().to_string());
+    tracing::error!(
+        request_id = %reference,
+        panic = %detail,
+        "Unhandled panic"
+    );
+
+    to_error_response_with_message(
+        &format!("An internal error occurred. Reference: {reference}."),
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
 }

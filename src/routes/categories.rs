@@ -1,27 +1,33 @@
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Multipart, Path, Query, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{Response, StatusCode},
     routing::{delete, get, patch, post},
 };
+use sea_orm::sea_query::{Expr, extension::postgres::PgExpr};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait,
     QueryFilter, QuerySelect, TryIntoModel,
 };
-use sea_orm::sea_query::{Expr, extension::postgres::PgExpr};
 use validator::Validate;
 
 use crate::{
-    entities_helper::{CategoryActiveModel, CategoryColumn, CategoryEntity, CategoryModel}, serializers::{
+    entities_helper::{CategoryActiveModel, CategoryColumn, CategoryEntity, CategoryModel},
+    serializers::{
         categories::{
-            CategoryFilter, CreateCategorySerializer, ReadCategorySerializer, UpdateCategorySerializer,
+            CategoryFilter, CreateCategorySerializer, ReadCategorySerializer,
+            UpdateCategorySerializer,
         },
         pagination::{Paginate, PaginationMeta},
-    }, set_active_model_fields, set_fields, state::AppState, utils::{
+    },
+    set_active_model_fields, set_fields,
+    state::AppState,
+    utils::{
         extractors::auth::AuthAdmin,
-        response::{to_error_response, to_error_response_with_message, CustomResponse},
+        response::{CustomResponse, to_error_response, to_error_response_with_message},
         storage::{self, read_image_with_headers},
+        uploads::{MAX_UPLOAD_REQUEST_BYTES, read_image_field, upload_error_response},
     },
 };
 
@@ -48,10 +54,12 @@ async fn create_category(
         .try_into_model()
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
         .into();
-    Ok(CustomResponse::<ReadCategorySerializer, ()>::builder(serializer)
-        .message("Category created successfully.")
-        .status_code(StatusCode::CREATED)
-        .build())
+    Ok(
+        CustomResponse::<ReadCategorySerializer, ()>::builder(serializer)
+            .message("Category created successfully.")
+            .status_code(StatusCode::CREATED)
+            .build(),
+    )
 }
 
 async fn list_categories(
@@ -78,9 +86,11 @@ async fn list_categories(
         instances.into_iter().map(|model| model.into()).collect();
 
     let pagination_meta = filter.build_meta(total);
-    Ok(CustomResponse::<Vec<ReadCategorySerializer>, PaginationMeta>::builder(serializers)
-        .meta(pagination_meta)
-        .build())
+    Ok(
+        CustomResponse::<Vec<ReadCategorySerializer>, PaginationMeta>::builder(serializers)
+            .meta(pagination_meta)
+            .build(),
+    )
 }
 
 async fn get_category(
@@ -108,7 +118,9 @@ async fn update_category(
     Path(category_id): Path<i64>,
     Json(payload): Json<UpdateCategorySerializer>,
 ) -> Result<Response<Body>, Response<Body>> {
-    payload.validate().map_err(|e| to_error_response(e, StatusCode::BAD_REQUEST))?;
+    payload
+        .validate()
+        .map_err(|e| to_error_response(e, StatusCode::BAD_REQUEST))?;
     // Find existing category
     let instance = CategoryEntity::find()
         .filter(CategoryColumn::CategoryId.eq(category_id))
@@ -122,12 +134,7 @@ async fn update_category(
     // Convert to ActiveModel for editing
     let mut active_model: CategoryActiveModel = instance.into_active_model();
 
-    set_fields!(
-        active_model,
-        payload,
-        name,
-        description
-    );
+    set_fields!(active_model, payload, name, description);
 
     // Save the updated category
     let instance = active_model
@@ -139,10 +146,12 @@ async fn update_category(
     let serializer: ReadCategorySerializer = instance.into();
 
     // Return success
-    Ok(CustomResponse::<ReadCategorySerializer, ()>::builder(serializer)
-        .message("Category updated successfully.")
-        .status_code(StatusCode::OK)
-        .build())
+    Ok(
+        CustomResponse::<ReadCategorySerializer, ()>::builder(serializer)
+            .message("Category updated successfully.")
+            .status_code(StatusCode::OK)
+            .build(),
+    )
 }
 
 async fn delete_category(
@@ -191,18 +200,21 @@ async fn upload_category_thumbnail(
         })?;
 
     let mut image_path: Option<String> = None;
-    while let Some(field) = multipart.next_field().await.unwrap_or(None) {
-        if field.name().unwrap_or("") == "image" {
-            let file_name = field.file_name().unwrap().to_string();
-            let file_content = field.bytes().await.unwrap();
+    while let Some(field) = multipart.next_field().await.map_err(|_| {
+        to_error_response_with_message("Failed to read uploaded file.", StatusCode::BAD_REQUEST)
+    })? {
+        if field.name() == Some("image") {
+            let image = read_image_field(field)
+                .await
+                .map_err(upload_error_response)?;
             image_path = Some(
                 storage::store_image(
-                    file_content,
-                    file_name,
+                    image,
                     "category/thumbnail",
                     instance.thumbnail_image.clone(),
                 )
-                .await,
+                .await
+                .map_err(upload_error_response)?,
             );
         }
     }
@@ -220,9 +232,11 @@ async fn upload_category_thumbnail(
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     let serializer: ReadCategorySerializer = instance.into();
-    Ok(CustomResponse::<ReadCategorySerializer, ()>::builder(serializer)
-        .message("Thumbnail uploaded successfully.")
-        .build())
+    Ok(
+        CustomResponse::<ReadCategorySerializer, ()>::builder(serializer)
+            .message("Thumbnail uploaded successfully.")
+            .build(),
+    )
 }
 
 async fn get_category_thumbnail_image(
@@ -260,7 +274,13 @@ pub fn category_router() -> Router<AppState> {
         .route("/categories/{category_id}/", get(get_category))
         .route("/categories/{category_id}/", patch(update_category))
         .route("/categories/{category_id}/", delete(delete_category))
-        .route("/categories/{category_id}/thumbnail/", post(upload_category_thumbnail))
-        .route("/categories/{category_id}/thumbnail/image/", get(get_category_thumbnail_image));
+        .route(
+            "/categories/{category_id}/thumbnail/",
+            post(upload_category_thumbnail).layer(DefaultBodyLimit::max(MAX_UPLOAD_REQUEST_BYTES)),
+        )
+        .route(
+            "/categories/{category_id}/thumbnail/image/",
+            get(get_category_thumbnail_image),
+        );
     return router;
 }
