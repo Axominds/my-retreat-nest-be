@@ -67,7 +67,8 @@ Errors: `to_error_response(e, status)` or `to_error_response_with_message("...",
 - `AuthAdmin` — admin portal; also requires an `admin_users` row.
 - `AuthRetreatUser` — retreat portal; requires a `retreat_users` row.
 - `AuthUserOrAdmin`, `AuthAdminOrRetreatUser` — combined access for shared resources.
-- `AuthPrincipal` — user or admin; use `ensure_retreat_membership(db, &principal, retreat_id)` in every retreat-scoped handler. Admins bypass; non-members get 403.
+- `AuthPrincipal` — normal user, admin, or retreat staff; use `ensure_retreat_membership(db, &principal, retreat_id)` in every retreat-scoped handler. Admins bypass; non-members get 403.
+- `OptionalAuthPrincipal` — for public reads that expose drafts to admins/staff. A missing header is anonymous; an invalid token is rejected so the client can refresh. Pair it with `ensure_retreat_readable` (`utils/visibility.rs`), which returns `404` for a draft/missing retreat. Public list/detail handlers must not trust `?is_published=`.
 - Team management also calls `ensure_team_manager(membership)` (owner/manager only).
 - Tenant slug resolution lives in `utils/tenant.rs`; `GET /retreats/validate/` is header-based and returns only published retreats.
 

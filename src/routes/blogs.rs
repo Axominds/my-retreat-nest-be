@@ -21,7 +21,7 @@ use crate::{
     set_active_model_fields, set_fields,
     state::AppState,
     utils::{
-        extractors::auth::AuthAdmin,
+        extractors::auth::{AuthAdmin, OptionalAuthPrincipal},
         response::{CustomResponse, to_error_response, to_error_response_with_message},
         storage::{self, read_image_with_headers},
         uploads::{MAX_UPLOAD_REQUEST_BYTES, read_image_field, upload_error_response},
@@ -163,12 +163,17 @@ async fn create_blog(
 
 async fn list_blogs(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Query(filter): Query<BlogFilter>,
 ) -> Result<Response<Body>, Response<Body>> {
     let mut query = BlogEntity::find();
 
-    if let Some(val) = filter.is_published {
-        query = query.filter(BlogColumn::IsPublished.eq(val));
+    if principal.as_ref().is_some_and(|p| p.is_admin()) {
+        if let Some(val) = filter.is_published {
+            query = query.filter(BlogColumn::IsPublished.eq(val));
+        }
+    } else {
+        query = query.filter(BlogColumn::IsPublished.eq(true));
     }
 
     if let Some(ref search) = filter.search {
@@ -204,7 +209,11 @@ async fn list_blogs(
         }
     }
 
-    let total: u64 = query.clone().count(&state.database).await.unwrap();
+    let total: u64 = query
+        .clone()
+        .count(&state.database)
+        .await
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     let instances: Vec<BlogModel> = query
         .limit(filter.limit())
@@ -249,10 +258,15 @@ async fn list_blog_tags(State(state): State<AppState>) -> Result<Response<Body>,
 
 async fn get_blog(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path(blog_id): Path<i64>,
 ) -> Result<Response<Body>, Response<Body>> {
-    let instance = BlogEntity::find()
-        .filter(BlogColumn::BlogId.eq(blog_id))
+    let mut query = BlogEntity::find().filter(BlogColumn::BlogId.eq(blog_id));
+    if !principal.as_ref().is_some_and(|p| p.is_admin()) {
+        query = query.filter(BlogColumn::IsPublished.eq(true));
+    }
+
+    let instance = query
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
@@ -264,10 +278,15 @@ async fn get_blog(
 
 async fn get_blog_by_slug(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path(slug): Path<String>,
 ) -> Result<Response<Body>, Response<Body>> {
-    let instance = BlogEntity::find()
-        .filter(BlogColumn::Slug.eq(slug))
+    let mut query = BlogEntity::find().filter(BlogColumn::Slug.eq(slug));
+    if !principal.as_ref().is_some_and(|p| p.is_admin()) {
+        query = query.filter(BlogColumn::IsPublished.eq(true));
+    }
+
+    let instance = query
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?

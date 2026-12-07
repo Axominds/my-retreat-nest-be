@@ -10,3 +10,4 @@ pub mod serializer;
 pub mod storage;
 pub mod tenant;
 pub mod uploads;
+pub mod visibility;

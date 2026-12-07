@@ -162,18 +162,23 @@ where
 pub enum AuthPrincipal {
     User(UserModel),
     Admin(UserModel),
+    Retreat(UserModel),
 }
 
 impl AuthPrincipal {
     pub fn user_id(&self) -> i64 {
         match self {
-            AuthPrincipal::User(user) | AuthPrincipal::Admin(user) => user.user_id,
+            AuthPrincipal::User(user)
+            | AuthPrincipal::Admin(user)
+            | AuthPrincipal::Retreat(user) => user.user_id,
         }
     }
 
     pub fn user(&self) -> &UserModel {
         match self {
-            AuthPrincipal::User(user) | AuthPrincipal::Admin(user) => user,
+            AuthPrincipal::User(user)
+            | AuthPrincipal::Admin(user)
+            | AuthPrincipal::Retreat(user) => user,
         }
     }
 
@@ -278,7 +283,7 @@ where
             "normal" => Ok(AuthUserOrAdmin(AuthPrincipal::User(user))),
             // Retreat staff manage their own profile with the same self-scope
             // enforced below (`update_user` allows self-or-admin only).
-            "retreat" => Ok(AuthUserOrAdmin(AuthPrincipal::User(user))),
+            "retreat" => Ok(AuthUserOrAdmin(AuthPrincipal::Retreat(user))),
             _ => Err((
                 StatusCode::FORBIDDEN,
                 "User or admin access required".to_string(),
@@ -346,7 +351,7 @@ where
                             "Retreat user access revoked".to_string(),
                         )
                     })?;
-                Ok(AuthAdminOrRetreatUser(AuthPrincipal::User(user)))
+                Ok(AuthAdminOrRetreatUser(AuthPrincipal::Retreat(user)))
             }
             _ => {
                 return Err((
@@ -386,10 +391,9 @@ where
             .ok_or_else(|| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to type cast app state".to_string(),
+                    internal_auth_error("Failed to downcast app state"),
                 )
-            })
-            .unwrap()
+            })?
             .clone();
 
         RetreatUserEntity::find()
@@ -405,5 +409,76 @@ where
             })?;
 
         Ok(AuthRetreatUser(user))
+    }
+}
+
+/// Optional principal for endpoints that serve public data but expose drafts to
+/// authenticated admins or retreat staff.
+///
+/// A missing `Authorization` header yields `None`. A present but invalid token
+/// is rejected so the client can refresh instead of silently losing draft
+/// access.
+#[derive(Clone)]
+pub struct OptionalAuthPrincipal(pub Option<AuthPrincipal>);
+
+impl OptionalAuthPrincipal {
+    pub fn is_admin(&self) -> bool {
+        matches!(self.0, Some(AuthPrincipal::Admin(_)))
+    }
+}
+
+impl<S> FromRequestParts<S> for OptionalAuthPrincipal
+where
+    S: Send + Sync + std::fmt::Debug + Clone + 'static,
+{
+    type Rejection = (StatusCode, String);
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        if parts.headers.get(header::AUTHORIZATION).is_none() {
+            return Ok(OptionalAuthPrincipal(None));
+        }
+
+        let (user, claims) = extract_authenticated_user(parts, state).await?;
+        let state: AppState = (state as &dyn Any)
+            .downcast_ref::<AppState>()
+            .ok_or_else(|| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    internal_auth_error("Failed to downcast app state"),
+                )
+            })?
+            .clone();
+
+        let principal = match claims.login_type.as_str() {
+            "normal" => AuthPrincipal::User(user),
+            "admin" => {
+                AdminUserEntity::find()
+                    .filter(AdminUserColumn::UserId.eq(user.user_id))
+                    .one(&state.database)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, internal_auth_error(e)))?
+                    .ok_or_else(|| (StatusCode::FORBIDDEN, "Admin access revoked".to_string()))?;
+                AuthPrincipal::Admin(user)
+            }
+            "retreat" => {
+                RetreatUserEntity::find()
+                    .filter(RetreatUserColumn::UserId.eq(user.user_id))
+                    .one(&state.database)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, internal_auth_error(e)))?
+                    .ok_or_else(|| {
+                        (
+                            StatusCode::FORBIDDEN,
+                            "Retreat user access revoked".to_string(),
+                        )
+                    })?;
+                AuthPrincipal::Retreat(user)
+            }
+            _ => {
+                return Err((StatusCode::FORBIDDEN, "Unsupported login type".to_string()));
+            }
+        };
+
+        Ok(OptionalAuthPrincipal(Some(principal)))
     }
 }

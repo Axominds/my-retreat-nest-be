@@ -25,12 +25,15 @@ use crate::{
     },
     state::AppState,
     utils::{
-        extractors::auth::{AuthAdminOrRetreatUser, ensure_retreat_membership},
+        extractors::auth::{
+            AuthAdminOrRetreatUser, OptionalAuthPrincipal, ensure_retreat_membership,
+        },
         response::{CustomResponse, to_error_response, to_error_response_with_message},
         storage::{
             read_retreat_gallery_with_headers, remove_retreat_gallery, store_retreat_gallery,
         },
         uploads::{MAX_UPLOAD_REQUEST_BYTES, read_image_field, upload_error_response},
+        visibility::ensure_retreat_readable,
     },
 };
 
@@ -147,18 +150,11 @@ async fn create_retreat_gallery(
 
 async fn list_retreat_gallery(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path(retreat_id): Path<i64>,
     Query(pagination): Query<Pagination>,
 ) -> Result<Response<Body>, Response<Body>> {
-    // Find existing Retreat
-    RetreatEntity::find()
-        .filter(RetreatColumn::RetreatId.eq(retreat_id))
-        .one(&state.database)
-        .await
-        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| {
-            to_error_response_with_message("Retreat not found.", StatusCode::NOT_FOUND)
-        })?;
+    ensure_retreat_readable(&state.database, principal.as_ref(), retreat_id).await?;
 
     let page_size: u64 = pagination.limit();
     let instances: Vec<RetreatGalleriesModel> = RetreatGalleriesEntity::find()
@@ -177,7 +173,7 @@ async fn list_retreat_gallery(
         .filter(RetreatGalleriesColumn::RetreatId.eq(retreat_id))
         .count(&state.database)
         .await
-        .unwrap();
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
     let page: u64 = pagination.page();
     let total_pages: u64 = (total + page_size - 1) / page_size;
     let pagination_meta: PaginationMeta =

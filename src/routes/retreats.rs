@@ -35,13 +35,15 @@ use crate::{
     state::AppState,
     utils::{
         extractors::auth::{
-            AuthAdmin, AuthAdminOrRetreatUser, ensure_retreat_membership, ensure_team_manager,
+            AuthAdmin, AuthAdminOrRetreatUser, OptionalAuthPrincipal, ensure_retreat_membership,
+            ensure_team_manager,
         },
         password::create_password,
         response::{CustomResponse, to_error_response, to_error_response_with_message},
         storage::{self, read_image_with_headers},
         tenant::{TenantResolveError, resolve_tenant_slug},
         uploads::{MAX_UPLOAD_REQUEST_BYTES, read_image_field, upload_error_response},
+        visibility::ensure_retreat_readable,
     },
 };
 
@@ -99,6 +101,7 @@ async fn create_retreat(
 
 async fn list_retreats(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Query(filter): Query<RetreatFilter>,
 ) -> Result<Response<Body>, Response<Body>> {
     // Geo params: radius filter requires the full trio; sort_by=distance
@@ -164,8 +167,14 @@ async fn list_retreats(
 
     let mut query = RetreatEntity::find();
 
-    if let Some(val) = filter.is_published {
-        query = query.filter(RetreatColumn::IsPublished.eq(val));
+    // Drafts are visible only to global admins. Retreat staff get their own
+    // draft through `GET /retreats/{id}/`, not through the public list.
+    if principal.as_ref().is_some_and(|p| p.is_admin()) {
+        if let Some(val) = filter.is_published {
+            query = query.filter(RetreatColumn::IsPublished.eq(val));
+        }
+    } else {
+        query = query.filter(RetreatColumn::IsPublished.eq(true));
     }
 
     if let Some(ref search) = filter.search {
@@ -344,7 +353,10 @@ async fn list_retreats(
         serializer.amenities = load_amenities_for_retreat(&state, *id).await?;
     }
 
-    let total: u64 = query.count(&state.database).await.unwrap();
+    let total: u64 = query
+        .count(&state.database)
+        .await
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
     let pagination_meta = filter.build_meta(total);
     Ok(
         CustomResponse::<Vec<ReadRetreatSerializer>, PaginationMeta>::builder(serializers)
@@ -355,21 +367,19 @@ async fn list_retreats(
 
 async fn get_retreat(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path(retreat_id): Path<i64>,
-    Query(filter): Query<RetreatFilter>,
 ) -> Result<Response<Body>, Response<Body>> {
-    let mut query = RetreatEntity::find().filter(RetreatColumn::RetreatId.eq(retreat_id));
-    if filter.is_published == Some(true) {
-        query = query.filter(RetreatColumn::IsPublished.eq(true));
-    }
-
-    let instance = query
+    let instance = RetreatEntity::find()
+        .filter(RetreatColumn::RetreatId.eq(retreat_id))
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
         .ok_or_else(|| {
             to_error_response_with_message("Retreat not found.", StatusCode::NOT_FOUND)
         })?;
+
+    ensure_retreat_readable(&state.database, principal.as_ref(), retreat_id).await?;
 
     let retreat_id = instance.retreat_id;
     let mut serializer: ReadRetreatSerializer = instance.into();
@@ -900,8 +910,10 @@ struct SetRetreatAmenitiesSerializer {
 
 async fn list_retreat_amenities(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path(retreat_id): Path<i64>,
 ) -> Result<Response<Body>, Response<Body>> {
+    ensure_retreat_readable(&state.database, principal.as_ref(), retreat_id).await?;
     let amenities = load_amenities_for_retreat(&state, retreat_id).await?;
     Ok(CustomResponse::<Vec<ReadAmenitySerializer>, ()>::builder(amenities).build())
 }

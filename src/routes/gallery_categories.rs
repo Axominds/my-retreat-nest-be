@@ -25,8 +25,11 @@ use crate::{
     set_active_model_fields, set_fields,
     state::AppState,
     utils::{
-        extractors::auth::{AuthAdminOrRetreatUser, ensure_retreat_membership},
+        extractors::auth::{
+            AuthAdminOrRetreatUser, OptionalAuthPrincipal, ensure_retreat_membership,
+        },
         response::{CustomResponse, to_error_response, to_error_response_with_message},
+        visibility::ensure_retreat_readable,
     },
 };
 
@@ -74,8 +77,10 @@ async fn create_gallery_category(
 
 async fn list_gallery_category(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path(retreat_id): Path<i64>,
 ) -> Result<Response<Body>, Response<Body>> {
+    ensure_retreat_readable(&state.database, principal.as_ref(), retreat_id).await?;
     let instances: Vec<GalleryCategoriesModel> = GalleryCategoriesEntity::find()
         .filter(GalleryCategoriesColumn::RetreatId.eq(retreat_id))
         .all(&state.database)

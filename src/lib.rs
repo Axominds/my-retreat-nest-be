@@ -15,7 +15,10 @@ use crate::{
     state::AppState,
     utils::{
         cors::cors_layer,
-        middlewares::{panic::handle_panic, request_id::request_id_middleware},
+        middlewares::{
+            panic::handle_panic, request_id::request_id_middleware,
+            security_headers::security_headers_middleware,
+        },
     },
 };
 
@@ -48,6 +51,7 @@ pub async fn run() {
         .layer(CatchPanicLayer::custom(handle_panic))
         .layer(cors_layer())
         .layer(middleware::from_fn(request_id_middleware))
+        .layer(middleware::from_fn(security_headers_middleware))
         .with_state(app_state);
 
     let server_host = &env::ENV.server_host;
