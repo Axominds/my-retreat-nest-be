@@ -180,9 +180,3 @@ impl Mailer {
         }
     }
 }
-
-impl Clone for Mailer {
-    fn clone(&self) -> Self {
-        Self::new()
-    }
-}
