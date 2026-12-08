@@ -6,17 +6,29 @@ pub mod serializers;
 pub mod state;
 pub mod utils;
 
-use axum::Router;
+use axum::{Router, middleware};
 use tokio::net::TcpListener;
-use tower_http::{catch_panic::CatchPanicLayer, compression::CompressionLayer, cors::{Any, CorsLayer}};
+use tower_http::{catch_panic::CatchPanicLayer, compression::CompressionLayer};
+use tracing_subscriber::EnvFilter;
 
-use crate::{state::AppState, utils::middlewares::panic::handle_panic};
+use crate::{
+    state::AppState,
+    utils::{
+        cors::cors_layer,
+        middlewares::{
+            panic::handle_panic, request_id::request_id_middleware,
+            security_headers::security_headers_middleware,
+        },
+    },
+};
+
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+}
 
 pub async fn run() {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    init_tracing();
 
     let app_state: AppState = AppState::new().await;
     let router = Router::new()
@@ -35,9 +47,11 @@ pub async fn run() {
         .merge(routes::wishlists::wishlist_router())
         .merge(routes::listing_requests::listing_request_router())
         .merge(routes::newsletter_subscribers::newsletter_subscriber_router())
-        .layer(CatchPanicLayer::custom(handle_panic))
         .layer(CompressionLayer::new())
-        .layer(cors)
+        .layer(CatchPanicLayer::custom(handle_panic))
+        .layer(cors_layer())
+        .layer(middleware::from_fn(request_id_middleware))
+        .layer(middleware::from_fn(security_headers_middleware))
         .with_state(app_state);
 
     let server_host = &env::ENV.server_host;

@@ -1,15 +1,15 @@
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Multipart, Path, Query, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{Response, StatusCode},
     routing::{delete, get, patch, post},
 };
+use sea_orm::sea_query::{Expr, LikeExpr, extension::postgres::PgExpr};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, EntityTrait, ExprTrait,
     IntoActiveModel, Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, TryIntoModel,
 };
-use sea_orm::sea_query::{Expr, LikeExpr, extension::postgres::PgExpr};
 use validator::Validate;
 
 use crate::{
@@ -21,9 +21,10 @@ use crate::{
     set_active_model_fields, set_fields,
     state::AppState,
     utils::{
-        extractors::auth::AuthAdmin,
+        extractors::auth::{AuthAdmin, OptionalAuthPrincipal},
         response::{CustomResponse, to_error_response, to_error_response_with_message},
         storage::{self, read_image_with_headers},
+        uploads::{MAX_UPLOAD_REQUEST_BYTES, read_image_field, upload_error_response},
     },
 };
 
@@ -133,13 +134,12 @@ async fn create_blog(
     }
     let slug = ensure_unique_slug(&state.database, &base_slug, None).await?;
 
-    let mut active_model: BlogActiveModel =
-        set_active_model_fields!(payload, BlogActiveModel, {
-            title,
-            excerpt,
-            content,
-            tags
-        });
+    let mut active_model: BlogActiveModel = set_active_model_fields!(payload, BlogActiveModel, {
+        title,
+        excerpt,
+        content,
+        tags
+    });
     active_model.slug = Set(slug);
     if payload.is_published == Some(true) {
         active_model.is_published = Set(true);
@@ -153,20 +153,27 @@ async fn create_blog(
         .try_into_model()
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
         .into();
-    Ok(CustomResponse::<ReadBlogSerializer, ()>::builder(serializer)
-        .message("Blog created successfully.")
-        .status_code(StatusCode::CREATED)
-        .build())
+    Ok(
+        CustomResponse::<ReadBlogSerializer, ()>::builder(serializer)
+            .message("Blog created successfully.")
+            .status_code(StatusCode::CREATED)
+            .build(),
+    )
 }
 
 async fn list_blogs(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Query(filter): Query<BlogFilter>,
 ) -> Result<Response<Body>, Response<Body>> {
     let mut query = BlogEntity::find();
 
-    if let Some(val) = filter.is_published {
-        query = query.filter(BlogColumn::IsPublished.eq(val));
+    if principal.as_ref().is_some_and(|p| p.is_admin()) {
+        if let Some(val) = filter.is_published {
+            query = query.filter(BlogColumn::IsPublished.eq(val));
+        }
+    } else {
+        query = query.filter(BlogColumn::IsPublished.eq(true));
     }
 
     if let Some(ref search) = filter.search {
@@ -202,7 +209,11 @@ async fn list_blogs(
         }
     }
 
-    let total: u64 = query.clone().count(&state.database).await.unwrap();
+    let total: u64 = query
+        .clone()
+        .count(&state.database)
+        .await
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     let instances: Vec<BlogModel> = query
         .limit(filter.limit())
@@ -215,14 +226,14 @@ async fn list_blogs(
         instances.into_iter().map(|model| model.into()).collect();
 
     let pagination_meta = filter.build_meta(total);
-    Ok(CustomResponse::<Vec<ReadBlogSerializer>, PaginationMeta>::builder(serializers)
-        .meta(pagination_meta)
-        .build())
+    Ok(
+        CustomResponse::<Vec<ReadBlogSerializer>, PaginationMeta>::builder(serializers)
+            .meta(pagination_meta)
+            .build(),
+    )
 }
 
-async fn list_blog_tags(
-    State(state): State<AppState>,
-) -> Result<Response<Body>, Response<Body>> {
+async fn list_blog_tags(State(state): State<AppState>) -> Result<Response<Body>, Response<Body>> {
     let instances: Vec<BlogModel> = BlogEntity::find()
         .filter(BlogColumn::IsPublished.eq(true))
         .all(&state.database)
@@ -247,16 +258,19 @@ async fn list_blog_tags(
 
 async fn get_blog(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path(blog_id): Path<i64>,
 ) -> Result<Response<Body>, Response<Body>> {
-    let instance = BlogEntity::find()
-        .filter(BlogColumn::BlogId.eq(blog_id))
+    let mut query = BlogEntity::find().filter(BlogColumn::BlogId.eq(blog_id));
+    if !principal.as_ref().is_some_and(|p| p.is_admin()) {
+        query = query.filter(BlogColumn::IsPublished.eq(true));
+    }
+
+    let instance = query
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| {
-            to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND)
-        })?;
+        .ok_or_else(|| to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND))?;
 
     let serializer: ReadBlogSerializer = instance.into();
     Ok(CustomResponse::<ReadBlogSerializer, ()>::builder(serializer).build())
@@ -264,16 +278,19 @@ async fn get_blog(
 
 async fn get_blog_by_slug(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path(slug): Path<String>,
 ) -> Result<Response<Body>, Response<Body>> {
-    let instance = BlogEntity::find()
-        .filter(BlogColumn::Slug.eq(slug))
+    let mut query = BlogEntity::find().filter(BlogColumn::Slug.eq(slug));
+    if !principal.as_ref().is_some_and(|p| p.is_admin()) {
+        query = query.filter(BlogColumn::IsPublished.eq(true));
+    }
+
+    let instance = query
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| {
-            to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND)
-        })?;
+        .ok_or_else(|| to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND))?;
 
     let serializer: ReadBlogSerializer = instance.into();
     Ok(CustomResponse::<ReadBlogSerializer, ()>::builder(serializer).build())
@@ -293,9 +310,7 @@ async fn update_blog(
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| {
-            to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND)
-        })?;
+        .ok_or_else(|| to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND))?;
 
     let current_slug = instance.slug.clone();
 
@@ -331,10 +346,12 @@ async fn update_blog(
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     let serializer: ReadBlogSerializer = instance.into();
-    Ok(CustomResponse::<ReadBlogSerializer, ()>::builder(serializer)
-        .message("Blog updated successfully.")
-        .status_code(StatusCode::OK)
-        .build())
+    Ok(
+        CustomResponse::<ReadBlogSerializer, ()>::builder(serializer)
+            .message("Blog updated successfully.")
+            .status_code(StatusCode::OK)
+            .build(),
+    )
 }
 
 async fn delete_blog(
@@ -347,9 +364,7 @@ async fn delete_blog(
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| {
-            to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND)
-        })?;
+        .ok_or_else(|| to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND))?;
 
     let active_model: BlogActiveModel = instance.into_active_model();
 
@@ -375,45 +390,25 @@ async fn upload_blog_cover(
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| {
-            to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND)
-        })?;
+        .ok_or_else(|| to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND))?;
 
     let mut image_path: Option<String> = None;
     loop {
         let field = multipart.next_field().await.map_err(|e| {
             eprintln!("Failed to read blog cover multipart field: {e}");
-            to_error_response_with_message(
-                "Failed to read uploaded file.",
-                StatusCode::BAD_REQUEST,
-            )
+            to_error_response_with_message("Failed to read uploaded file.", StatusCode::BAD_REQUEST)
         })?;
         let Some(field) = field else { break };
-        if field.name().unwrap_or("") != "image" {
+        if field.name() != Some("image") {
             continue;
         }
-        let file_name = field.file_name().ok_or_else(|| {
-            to_error_response_with_message(
-                "Uploaded file must have a filename.",
-                StatusCode::BAD_REQUEST,
-            )
-        })?;
-        let file_name = file_name.to_string();
-        let file_content = field.bytes().await.map_err(|e| {
-            eprintln!("Failed to read blog cover file bytes: {e}");
-            to_error_response_with_message(
-                "Failed to read uploaded file.",
-                StatusCode::BAD_REQUEST,
-            )
-        })?;
+        let image = read_image_field(field)
+            .await
+            .map_err(upload_error_response)?;
         image_path = Some(
-            storage::store_image(
-                file_content,
-                file_name,
-                "blog/cover",
-                instance.cover_image.clone(),
-            )
-            .await,
+            storage::store_image(image, "blog/cover", instance.cover_image.clone())
+                .await
+                .map_err(upload_error_response)?,
         );
     }
 
@@ -431,9 +426,11 @@ async fn upload_blog_cover(
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     let serializer: ReadBlogSerializer = instance.into();
-    Ok(CustomResponse::<ReadBlogSerializer, ()>::builder(serializer)
-        .message("Cover uploaded successfully.")
-        .build())
+    Ok(
+        CustomResponse::<ReadBlogSerializer, ()>::builder(serializer)
+            .message("Cover uploaded successfully.")
+            .build(),
+    )
 }
 
 async fn delete_blog_cover(
@@ -446,13 +443,12 @@ async fn delete_blog_cover(
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| {
-            to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND)
-        })?;
+        .ok_or_else(|| to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND))?;
 
-    let cover = instance.cover_image.clone().ok_or_else(|| {
-        to_error_response_with_message("Cover not found.", StatusCode::NOT_FOUND)
-    })?;
+    let cover = instance
+        .cover_image
+        .clone()
+        .ok_or_else(|| to_error_response_with_message("Cover not found.", StatusCode::NOT_FOUND))?;
 
     let mut active_model: BlogActiveModel = instance.into_active_model();
     active_model.cover_image = Set(None);
@@ -466,9 +462,11 @@ async fn delete_blog_cover(
     storage::remove_image(cover).await;
 
     let serializer: ReadBlogSerializer = instance.into();
-    Ok(CustomResponse::<ReadBlogSerializer, ()>::builder(serializer)
-        .message("Cover deleted successfully.")
-        .build())
+    Ok(
+        CustomResponse::<ReadBlogSerializer, ()>::builder(serializer)
+            .message("Cover deleted successfully.")
+            .build(),
+    )
 }
 
 async fn get_blog_cover_image(
@@ -480,13 +478,11 @@ async fn get_blog_cover_image(
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| {
-            to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND)
-        })?;
+        .ok_or_else(|| to_error_response_with_message("Blog not found.", StatusCode::NOT_FOUND))?;
 
-    let image_path = instance.cover_image.ok_or_else(|| {
-        to_error_response_with_message("Cover not found.", StatusCode::NOT_FOUND)
-    })?;
+    let image_path = instance
+        .cover_image
+        .ok_or_else(|| to_error_response_with_message("Cover not found.", StatusCode::NOT_FOUND))?;
 
     let (bytes, headers) = read_image_with_headers(image_path)
         .await
@@ -508,9 +504,11 @@ pub fn blog_router() -> Router<AppState> {
         .route("/blogs/{blog_id}/", get(get_blog))
         .route("/blogs/{blog_id}/", patch(update_blog))
         .route("/blogs/{blog_id}/", delete(delete_blog))
-        .route("/blogs/{blog_id}/cover/", post(upload_blog_cover))
+        .route(
+            "/blogs/{blog_id}/cover/",
+            post(upload_blog_cover).layer(DefaultBodyLimit::max(MAX_UPLOAD_REQUEST_BYTES)),
+        )
         .route("/blogs/{blog_id}/cover/", delete(delete_blog_cover))
         .route("/blogs/{blog_id}/cover/image/", get(get_blog_cover_image));
     return router;
 }
-

@@ -29,8 +29,9 @@ use crate::{
     set_fields,
     state::AppState,
     utils::{
-        extractors::auth::AuthUser,
+        extractors::auth::{AuthUser, OptionalAuthPrincipal},
         response::{CustomResponse, to_error_response, to_error_response_with_message},
+        visibility::ensure_retreat_readable,
     },
 };
 
@@ -78,18 +79,11 @@ async fn create_retreat_review(
 
 async fn list_retreat_review(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path(retreat_id): Path<i64>,
     Query(pagination): Query<Pagination>,
 ) -> Result<Response<Body>, Response<Body>> {
-    // Find existing Retreat
-    RetreatEntity::find()
-        .filter(RetreatColumn::RetreatId.eq(retreat_id))
-        .one(&state.database)
-        .await
-        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| {
-            to_error_response_with_message("Retreat not found.", StatusCode::NOT_FOUND)
-        })?;
+    ensure_retreat_readable(&state.database, principal.as_ref(), retreat_id).await?;
 
     let page_size: u64 = pagination.limit();
     let instances: Vec<RetreatReviewModel> = RetreatReviewEntity::find()
@@ -130,7 +124,7 @@ async fn list_retreat_review(
         .filter(RetreatReviewColumn::RetreatId.eq(retreat_id))
         .count(&state.database)
         .await
-        .unwrap();
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
     let page: u64 = pagination.page();
     let total_pages: u64 = (total + page_size - 1) / page_size;
     let pagination_meta: PaginationMeta =

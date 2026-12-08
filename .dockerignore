@@ -1,6 +1,8 @@
 target/
 .env
+.git/
 .gitignore
 example.env
 LICENSE
 README.md
+uploads/

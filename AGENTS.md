@@ -20,7 +20,7 @@ Run from `my_retreat_nest_be/`.
 
 The server requires a populated `.env`; copy `example.env` and fill it in. Never read or commit `.env`.
 
-**Baseline:** `cargo fmt --check` reports diffs across the repo and `cargo clippy --all-targets` emits pre-existing warnings (57 at the time of writing). Format only files you change and don't clean up unrelated code.
+**Baseline:** `cargo fmt --check` reports diffs across the repo and `cargo clippy --all-targets` emits pre-existing warnings (49 at the time of writing). Format only files you change and don't clean up unrelated code.
 
 ## Layout
 
@@ -67,7 +67,8 @@ Errors: `to_error_response(e, status)` or `to_error_response_with_message("...",
 - `AuthAdmin` — admin portal; also requires an `admin_users` row.
 - `AuthRetreatUser` — retreat portal; requires a `retreat_users` row.
 - `AuthUserOrAdmin`, `AuthAdminOrRetreatUser` — combined access for shared resources.
-- `AuthPrincipal` — user or admin; use `ensure_retreat_membership(db, &principal, retreat_id)` in every retreat-scoped handler. Admins bypass; non-members get 403.
+- `AuthPrincipal` — normal user, admin, or retreat staff; use `ensure_retreat_membership(db, &principal, retreat_id)` in every retreat-scoped handler. Admins bypass; non-members get 403.
+- `OptionalAuthPrincipal` — for public reads that expose drafts to admins/staff. A missing header is anonymous; an invalid token is rejected so the client can refresh. Pair it with `ensure_retreat_readable` (`utils/visibility.rs`), which returns `404` for a draft/missing retreat. Public list/detail handlers must not trust `?is_published=`.
 - Team management also calls `ensure_team_manager(membership)` (owner/manager only).
 - Tenant slug resolution lives in `utils/tenant.rs`; `GET /retreats/validate/` is header-based and returns only published retreats.
 
@@ -80,10 +81,11 @@ Read [`../docs/security.md`](../docs/security.md) before changing auth, tenancy,
 - Self-or-admin routes compare the authenticated `user_id` with the path/body ID.
 - Public serializers exclude email, phone, password hashes, reset tokens, and draft-only fields. Need a public display name? Add a dedicated field (see `user_name` on reviews) instead of opening `ReadUserSerializer`.
 - Public retreat/blog reads force `is_published=true`; do not rely on the frontend to add the filter.
-- Uploads validate extension + MIME + magic bytes + size; never `unwrap()` file I/O.
-- Return generic client errors; log details with a correlation ID. `to_error_response(e, ...)` currently echoes internals and is an open finding (SEC-008).
-- CORS is currently wildcard (SEC-007); do not build new behavior that depends on it.
+- Uploads validate extension + MIME + magic bytes + size in `utils/uploads.rs`; never `unwrap()` file I/O.
+- Return generic 5xx errors with a correlation ID; 4xx messages stay user-facing. Full details are logged.
+- CORS is an allowlist in `utils/cors.rs` (`APP_URL` + `ROOT_DOMAIN` tenants); add origins there, never `Any`.
 - Passwords use a random per-password salt and OWASP Argon2id parameters in `utils/password.rs`. Do not reintroduce a global `PASSWORD_SALT`.
+- Signup and password reset enforce 12–128 characters through `utils/validation.rs`. Refresh tokens are tracked in `refresh_sessions` and rotate on every use; logout and password reset revoke server-side.
 
 ## Data and migrations
 
@@ -98,7 +100,7 @@ Read [`../docs/security.md`](../docs/security.md) before changing auth, tenancy,
 - `env::ENV` is a `Lazy` that panics at startup if a variable is missing. When adding one, update `env.rs` **and** `example.env`.
 - `src/entities/` is generated; schema edits belong in migrations, not entities.
 - Tests are sparse and inline (`#[cfg(test)]`). Add unit tests next to the logic you change.
-- CORS currently allows any origin/method/header; do not copy that into production assumptions. Treat it as SEC-007 until replaced with an allowlist.
+- CORS is an allowlist in `utils/cors.rs`; add new production origins there, never `Any`.
 - Admin and retreat users are ordinary `users` rows with a portal-specific membership row; there is no separate admin password table.
 - Public reads must force `is_published=true` in the handler. The frontend filter is not an authorization control.
 - `FEATURES.md` is a historical overview and may be stale. Routes and serializers are the source of truth.

@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Multipart, Path, State},
+    extract::{DefaultBodyLimit, Multipart, Path, State},
     http::StatusCode,
     response::Response,
     routing::{get, post},
@@ -23,9 +23,13 @@ use crate::{
     set_active_model_fields, set_fields,
     state::AppState,
     utils::{
-        extractors::auth::{AuthAdminOrRetreatUser, ensure_retreat_membership},
+        extractors::auth::{
+            AuthAdminOrRetreatUser, OptionalAuthPrincipal, ensure_retreat_membership,
+        },
         response::{CustomResponse, to_error_response, to_error_response_with_message},
         storage::{self, read_image_with_headers},
+        uploads::{MAX_UPLOAD_REQUEST_BYTES, read_image_field, upload_error_response},
+        visibility::ensure_retreat_readable,
     },
 };
 
@@ -96,17 +100,16 @@ async fn create_room_type(
     }
     let slug = ensure_unique_slug(&state.database, retreat_id, &base_slug).await?;
 
-    let mut active_model: RetreatRoomTypesActiveModel =
-        set_active_model_fields!(payload, RetreatRoomTypesActiveModel, {
-            description,
-            size_sqm,
-            max_guests,
-            bed_configuration,
-            amenities,
-            price_per_night,
-            is_featured,
-            display_order,
-        });
+    let mut active_model: RetreatRoomTypesActiveModel = set_active_model_fields!(payload, RetreatRoomTypesActiveModel, {
+        description,
+        size_sqm,
+        max_guests,
+        bed_configuration,
+        amenities,
+        price_per_night,
+        is_featured,
+        display_order,
+    });
     active_model.retreat_id = Set(retreat_id);
     active_model.name = Set(name);
     active_model.slug = Set(slug);
@@ -119,16 +122,20 @@ async fn create_room_type(
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     let serializer: ReadRoomTypeSerializer = instance.into();
-    Ok(CustomResponse::<ReadRoomTypeSerializer, ()>::builder(serializer)
-        .message("Room type created successfully.")
-        .status_code(StatusCode::CREATED)
-        .build())
+    Ok(
+        CustomResponse::<ReadRoomTypeSerializer, ()>::builder(serializer)
+            .message("Room type created successfully.")
+            .status_code(StatusCode::CREATED)
+            .build(),
+    )
 }
 
 async fn list_room_types(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path(retreat_id): Path<i64>,
 ) -> Result<Response<Body>, Response<Body>> {
+    ensure_retreat_readable(&state.database, principal.as_ref(), retreat_id).await?;
     let instances: Vec<RetreatRoomTypesModel> = RetreatRoomTypesEntity::find()
         .filter(RetreatRoomTypesColumn::RetreatId.eq(retreat_id))
         .order_by_asc(RetreatRoomTypesColumn::DisplayOrder)
@@ -144,15 +151,19 @@ async fn list_room_types(
 
 async fn get_room_type(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path((retreat_id, retreat_room_type_id)): Path<(i64, i64)>,
 ) -> Result<Response<Body>, Response<Body>> {
+    ensure_retreat_readable(&state.database, principal.as_ref(), retreat_id).await?;
     let instance: RetreatRoomTypesModel = RetreatRoomTypesEntity::find()
         .filter(RetreatRoomTypesColumn::RetreatRoomTypeId.eq(retreat_room_type_id))
         .filter(RetreatRoomTypesColumn::RetreatId.eq(retreat_id))
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| to_error_response_with_message("Room type not found.", StatusCode::NOT_FOUND))?;
+        .ok_or_else(|| {
+            to_error_response_with_message("Room type not found.", StatusCode::NOT_FOUND)
+        })?;
 
     let serializer: ReadRoomTypeSerializer = instance.into();
     Ok(CustomResponse::<ReadRoomTypeSerializer, ()>::builder(serializer).build())
@@ -176,11 +187,17 @@ async fn update_room_type(
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| to_error_response_with_message("Room type not found.", StatusCode::NOT_FOUND))?;
+        .ok_or_else(|| {
+            to_error_response_with_message("Room type not found.", StatusCode::NOT_FOUND)
+        })?;
 
     // Slugs are derived once at creation and left stable afterwards so existing
     // links and package references keep resolving.
-    if payload.name.as_ref().is_some_and(|name| name.trim().is_empty()) {
+    if payload
+        .name
+        .as_ref()
+        .is_some_and(|name| name.trim().is_empty())
+    {
         return Err(to_error_response_with_message(
             "Name cannot be empty.",
             StatusCode::BAD_REQUEST,
@@ -188,7 +205,18 @@ async fn update_room_type(
     }
 
     let mut active_model: RetreatRoomTypesActiveModel = instance.into_active_model();
-    set_fields!(active_model, payload, description, size_sqm, max_guests, bed_configuration, amenities, price_per_night, is_featured, display_order);
+    set_fields!(
+        active_model,
+        payload,
+        description,
+        size_sqm,
+        max_guests,
+        bed_configuration,
+        amenities,
+        price_per_night,
+        is_featured,
+        display_order
+    );
     if let Some(name) = payload.name {
         active_model.name = Set(name.trim().to_string());
     }
@@ -200,9 +228,11 @@ async fn update_room_type(
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     let serializer: ReadRoomTypeSerializer = instance.into();
-    Ok(CustomResponse::<ReadRoomTypeSerializer, ()>::builder(serializer)
-        .message("Room type updated successfully.")
-        .build())
+    Ok(
+        CustomResponse::<ReadRoomTypeSerializer, ()>::builder(serializer)
+            .message("Room type updated successfully.")
+            .build(),
+    )
 }
 
 async fn delete_room_type(
@@ -218,7 +248,9 @@ async fn delete_room_type(
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| to_error_response_with_message("Room type not found.", StatusCode::NOT_FOUND))?;
+        .ok_or_else(|| {
+            to_error_response_with_message("Room type not found.", StatusCode::NOT_FOUND)
+        })?;
 
     // Packages keep existing and fall back to no linked room (the FK is
     // ON DELETE SET NULL), so no orphan guard is needed here.
@@ -253,26 +285,22 @@ async fn upload_room_type_image(
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| to_error_response_with_message("Room type not found.", StatusCode::NOT_FOUND))?;
+        .ok_or_else(|| {
+            to_error_response_with_message("Room type not found.", StatusCode::NOT_FOUND)
+        })?;
 
     let mut image_path: Option<String> = None;
-    while let Some(field) = multipart.next_field().await.unwrap_or(None) {
-        if field.name().unwrap_or("") == "image" {
-            let file_name: String = field.file_name().unwrap_or("room.jpg").to_string();
-            let Ok(file_content) = field.bytes().await else {
-                return Err(to_error_response_with_message(
-                    "Failed to read the uploaded image.",
-                    StatusCode::BAD_REQUEST,
-                ));
-            };
+    while let Some(field) = multipart.next_field().await.map_err(|_| {
+        to_error_response_with_message("Failed to read uploaded file.", StatusCode::BAD_REQUEST)
+    })? {
+        if field.name() == Some("image") {
+            let image = read_image_field(field)
+                .await
+                .map_err(upload_error_response)?;
             image_path = Some(
-                storage::store_image(
-                    file_content,
-                    file_name,
-                    ROOM_TYPE_IMAGE_DIR,
-                    instance.image_path.clone(),
-                )
-                .await,
+                storage::store_image(image, ROOM_TYPE_IMAGE_DIR, instance.image_path.clone())
+                    .await
+                    .map_err(upload_error_response)?,
             );
         }
     }
@@ -291,9 +319,11 @@ async fn upload_room_type_image(
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
 
     let serializer: ReadRoomTypeSerializer = instance.into();
-    Ok(CustomResponse::<ReadRoomTypeSerializer, ()>::builder(serializer)
-        .message("Room type image uploaded successfully.")
-        .build())
+    Ok(
+        CustomResponse::<ReadRoomTypeSerializer, ()>::builder(serializer)
+            .message("Room type image uploaded successfully.")
+            .build(),
+    )
 }
 
 async fn get_room_type_image(
@@ -306,11 +336,13 @@ async fn get_room_type_image(
         .one(&state.database)
         .await
         .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?
-        .ok_or_else(|| to_error_response_with_message("Room type not found.", StatusCode::NOT_FOUND))?;
+        .ok_or_else(|| {
+            to_error_response_with_message("Room type not found.", StatusCode::NOT_FOUND)
+        })?;
 
-    let image_path = instance.image_path.ok_or_else(|| {
-        to_error_response_with_message("Image not found.", StatusCode::NOT_FOUND)
-    })?;
+    let image_path = instance
+        .image_path
+        .ok_or_else(|| to_error_response_with_message("Image not found.", StatusCode::NOT_FOUND))?;
 
     let (bytes, headers) = read_image_with_headers(image_path)
         .await
@@ -337,6 +369,8 @@ pub fn room_type_router() -> Router<AppState> {
         )
         .route(
             "/retreats/{retreat_id}/room-types/{retreat_room_type_id}/image/",
-            post(upload_room_type_image).get(get_room_type_image),
+            post(upload_room_type_image)
+                .get(get_room_type_image)
+                .layer(DefaultBodyLimit::max(MAX_UPLOAD_REQUEST_BYTES)),
         )
 }

@@ -24,8 +24,11 @@ use crate::{
     set_active_model_fields, set_fields,
     state::AppState,
     utils::{
-        extractors::auth::{AuthAdminOrRetreatUser, ensure_retreat_membership},
+        extractors::auth::{
+            AuthAdminOrRetreatUser, OptionalAuthPrincipal, ensure_retreat_membership,
+        },
         response::{CustomResponse, to_error_response, to_error_response_with_message},
+        visibility::ensure_retreat_readable,
     },
 };
 
@@ -206,8 +209,10 @@ async fn create_package(
 
 async fn list_packages(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path(retreat_id): Path<i64>,
 ) -> Result<Response<Body>, Response<Body>> {
+    ensure_retreat_readable(&state.database, principal.as_ref(), retreat_id).await?;
     let instances: Vec<RetreatPackagesModel> = RetreatPackagesEntity::find()
         .filter(RetreatPackagesColumn::RetreatId.eq(retreat_id))
         .order_by_asc(RetreatPackagesColumn::DisplayOrder)
@@ -223,8 +228,10 @@ async fn list_packages(
 
 async fn get_package(
     State(state): State<AppState>,
+    OptionalAuthPrincipal(principal): OptionalAuthPrincipal,
     Path((retreat_id, retreat_package_id)): Path<(i64, i64)>,
 ) -> Result<Response<Body>, Response<Body>> {
+    ensure_retreat_readable(&state.database, principal.as_ref(), retreat_id).await?;
     let instance: RetreatPackagesModel = RetreatPackagesEntity::find()
         .filter(RetreatPackagesColumn::RetreatPackageId.eq(retreat_package_id))
         .filter(RetreatPackagesColumn::RetreatId.eq(retreat_id))

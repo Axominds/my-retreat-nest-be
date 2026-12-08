@@ -22,6 +22,8 @@ mod m20260907_add_user_id_to_newsletter_subscribers;
 mod m20260926_create_blogs;
 mod m20260927_create_retreat_offerings;
 mod m20260929_120000_add_story_to_retreats;
+mod m20261207_000001_create_refresh_sessions;
+mod m20261208_000001_add_rotated_at_to_refresh_sessions;
 
 pub struct Migrator;
 
@@ -51,6 +53,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20260926_create_blogs::Migration),
             Box::new(m20260927_create_retreat_offerings::Migration),
             Box::new(m20260929_120000_add_story_to_retreats::Migration),
+            Box::new(m20261207_000001_create_refresh_sessions::Migration),
+            Box::new(m20261208_000001_add_rotated_at_to_refresh_sessions::Migration),
         ]
     }
 }

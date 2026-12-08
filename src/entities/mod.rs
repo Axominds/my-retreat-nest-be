@@ -10,6 +10,7 @@ pub mod gallery_categories;
 pub mod listing_requests;
 pub mod newsletter_subscribers;
 pub mod password_reset_tokens;
+pub mod refresh_sessions;
 pub mod retreat_amenities;
 pub mod retreat_galleries;
 pub mod retreat_packages;

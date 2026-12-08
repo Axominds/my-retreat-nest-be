@@ -7,6 +7,7 @@ pub mod gallery_categories;
 pub mod listing_requests;
 pub mod newsletter_subscribers;
 pub mod password_reset_tokens;
+pub mod refresh_sessions;
 pub mod retreat_galleries;
 pub mod retreat_reviews;
 pub mod retreat_amenities;
@@ -37,6 +38,9 @@ pub use newsletter_subscribers::{
 pub use password_reset_tokens::{
     PasswordResetTokenActiveModel, PasswordResetTokenColumn, PasswordResetTokenEntity,
     PasswordResetTokenModel,
+};
+pub use refresh_sessions::{
+    RefreshSessionActiveModel, RefreshSessionColumn, RefreshSessionEntity, RefreshSessionModel,
 };
 pub use retreat_galleries::{
     RetreatGalleriesActiveModel, RetreatGalleriesColumn, RetreatGalleriesEntity,
