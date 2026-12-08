@@ -1,42 +1,54 @@
 use std::borrow::Cow;
 
-use crate::{entities::users::Model as UserModel, serializers::pagination::Paginate, utils::serializer::deserialize_some};
+use crate::{
+    entities::users::Model as UserModel, serializers::pagination::Paginate,
+    utils::serializer::deserialize_some,
+};
 use serde::{Deserialize, Serialize};
 use validator::{Validate, ValidationError};
 
+use crate::utils::validation::validate_password;
+
 fn validate_phone(phone: &str) -> Result<(), ValidationError> {
     if phone.len() < 9 {
-        return Err(ValidationError::new("Validation").with_message(Cow::from("Invalid phone number")))
+        return Err(
+            ValidationError::new("Validation").with_message(Cow::from("Invalid phone number"))
+        );
     }
     Ok(())
 }
 
 #[derive(Debug, Clone, Deserialize, Validate)]
-pub struct CreateUserSerializer{
+pub struct CreateUserSerializer {
     pub name: String,
     #[validate(email)]
     pub email: String,
+    #[validate(custom(function = "validate_password"))]
     pub password: String,
-    #[validate(custom(function="validate_phone"))]
+    #[validate(custom(function = "validate_phone"))]
     pub phone: Option<String>,
 }
 
 #[derive(Serialize, Debug, Clone)]
-pub struct ReadUserSerializer{
+pub struct ReadUserSerializer {
     pub user_id: i64,
     pub name: String,
     pub email: String,
     pub phone: Option<String>,
-    pub retreats: Vec<String>
-
+    pub retreats: Vec<String>,
 }
 
-impl From<UserModel> for ReadUserSerializer{
+impl From<UserModel> for ReadUserSerializer {
     fn from(value: UserModel) -> Self {
-        ReadUserSerializer { user_id: value.user_id, name: value.name, email: value.email, phone: value.phone, retreats: Vec::new() }
+        ReadUserSerializer {
+            user_id: value.user_id,
+            name: value.name,
+            email: value.email,
+            phone: value.phone,
+            retreats: Vec::new(),
+        }
     }
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UserFilter {
@@ -67,11 +79,11 @@ impl Paginate for UserFilter {
 }
 
 #[derive(Debug, Clone, Deserialize, Validate, Serialize)]
-pub struct UpdateUserSerializer{
+pub struct UpdateUserSerializer {
     pub name: Option<String>,
     #[validate(email)]
     pub email: Option<String>,
-    #[validate(custom(function="validate_phone"))]
+    #[validate(custom(function = "validate_phone"))]
     #[serde(default, deserialize_with = "deserialize_some")]
     pub phone: Option<Option<String>>,
 }

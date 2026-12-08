@@ -85,6 +85,7 @@ Read [`../docs/security.md`](../docs/security.md) before changing auth, tenancy,
 - Return generic 5xx errors with a correlation ID; 4xx messages stay user-facing. Full details are logged.
 - CORS is an allowlist in `utils/cors.rs` (`APP_URL` + `ROOT_DOMAIN` tenants); add origins there, never `Any`.
 - Passwords use a random per-password salt and OWASP Argon2id parameters in `utils/password.rs`. Do not reintroduce a global `PASSWORD_SALT`.
+- Signup and password reset enforce 12–128 characters through `utils/validation.rs`. Refresh tokens are tracked in `refresh_sessions` and rotate on every use; logout and password reset revoke server-side.
 
 ## Data and migrations
 

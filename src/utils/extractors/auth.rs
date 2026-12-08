@@ -53,9 +53,12 @@ where
         "Missing or invalid Authorization header".to_string(),
     ))?;
 
-    let token_claim: TokenClaim = get_access_token_claim(access_token)
-        .await
-        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid Token".to_string()))?;
+    let token_claim: TokenClaim = get_access_token_claim(access_token).await.map_err(|_| {
+        (
+            StatusCode::UNAUTHORIZED,
+            "Invalid or expired token".to_string(),
+        )
+    })?;
 
     let email: String = token_claim.email.clone();
     let user_id: i64 = token_claim.user_id;
@@ -78,7 +81,7 @@ where
         .one(&state.database)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, internal_auth_error(e)))?
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "User not found".to_string()))?;
+        .ok_or_else(|| (StatusCode::UNAUTHORIZED, "User not found".to_string()))?;
 
     Ok((user, token_claim))
 }

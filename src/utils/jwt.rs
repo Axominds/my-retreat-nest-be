@@ -6,8 +6,23 @@ use jwt_simple::{
     prelude::{Duration, HS256Key},
     reexports::ct_codecs::{Decoder, Encoder, Hex},
 };
+use sha2::{Digest, Sha256};
 
 use crate::{env, serializers::auth::TokenClaim};
+
+/// A refresh token that has passed signature, expiry, and clock checks.
+pub struct VerifiedRefreshToken {
+    pub claim: TokenClaim,
+    pub jwt_id: String,
+}
+
+/// Refresh tokens are stored as a SHA-256 hash of their `jti`. A database
+/// leak therefore does not reveal a usable token, and lookups stay
+/// deterministic.
+pub fn hash_refresh_jti(jti: &str) -> String {
+    let digest = Sha256::digest(jti.as_bytes());
+    format!("{digest:x}")
+}
 
 #[allow(unused)]
 pub async fn generate_jwt_key() -> String {
@@ -52,13 +67,17 @@ pub async fn generate_access_token(token_claim: TokenClaim) -> Result<String, Bo
     Ok(access_token)
 }
 
-pub async fn generate_refresh_token(token_claim: TokenClaim) -> Result<String, Box<dyn Error>> {
+pub async fn generate_refresh_token(
+    token_claim: TokenClaim,
+    jwt_id: &str,
+) -> Result<String, Box<dyn Error>> {
     let h256_refresh_key: HS256Key = get_refresh_jwt_key().await;
 
-    let refresh_claims: JWTClaims<TokenClaim> = Claims::with_custom_claims(
+    let mut refresh_claims: JWTClaims<TokenClaim> = Claims::with_custom_claims(
         token_claim,
         Duration::from_mins(env::ENV.jwt_refresh_lifetime_in_min),
     );
+    refresh_claims.jwt_id = Some(jwt_id.to_string());
     let refresh_token: String = h256_refresh_key.authenticate(refresh_claims)?;
     Ok(refresh_token)
 }
@@ -85,13 +104,26 @@ pub async fn get_access_token_claim(access_token: &str) -> Result<TokenClaim, Bo
     Ok(claims.custom)
 }
 
-pub async fn get_refresh_token_claim(refresh_token: &str) -> Result<TokenClaim, Box<dyn Error>> {
+pub async fn get_refresh_token_claim(
+    refresh_token: &str,
+) -> Result<VerifiedRefreshToken, Box<dyn Error>> {
     let h256_refresh_key: HS256Key = get_refresh_jwt_key().await;
     let options = verification_options(env::ENV.jwt_refresh_lifetime_in_min);
 
     let claims: JWTClaims<TokenClaim> =
         h256_refresh_key.verify_token::<TokenClaim>(refresh_token, Some(options))?;
-    Ok(claims.custom)
+
+    // A refresh token without a `jti` was issued before sessions were tracked
+    // and cannot be matched to a server-side session.
+    let jwt_id: String = claims
+        .jwt_id
+        .clone()
+        .ok_or_else(|| "Refresh token is missing an id".to_string())?;
+
+    Ok(VerifiedRefreshToken {
+        claim: claims.custom,
+        jwt_id,
+    })
 }
 
 #[cfg(test)]
@@ -104,5 +136,15 @@ mod tests {
         assert!(!options.accept_future);
         assert_eq!(options.time_tolerance, Some(Duration::from_secs(30)));
         assert_eq!(options.max_validity, Some(Duration::from_mins(10)));
+    }
+
+    #[test]
+    fn refresh_jti_hash_is_deterministic_and_not_reversible() {
+        let jti = "6a58a2b0-5ab1-4f3e-9d5f-6a8330c7b1e6";
+        let hash = hash_refresh_jti(jti);
+        assert_eq!(hash, hash_refresh_jti(jti));
+        assert_eq!(hash.len(), 64);
+        assert!(!hash.contains(jti));
+        assert_ne!(hash, hash_refresh_jti("another-jti"));
     }
 }
