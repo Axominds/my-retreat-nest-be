@@ -25,6 +25,7 @@ RUN apt-get update \
 
 COPY --from=builder /app/target/release/my_retreat_nest /app/my_retreat_nest
 COPY --from=builder /app/target/release/migration /app/migration
+COPY --from=builder /app/target/release/create_admin /app/create_admin
 
 EXPOSE 8000
 

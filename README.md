@@ -49,3 +49,26 @@ sea-orm-cli migrate up
 ```bash
 sea-orm-cli generate entity -o src/entities  
 ```
+
+### Create an admin user
+
+Creates a normal `users` row plus an `admin_users` row with the `superadmin` role.
+The database must be migrated first. The command prompts for name, email,
+password, and optional phone, and refuses an email that already exists.
+
+Local (from `my_retreat_nest_be/`):
+```bash
+cargo run --bin create_admin
+```
+
+Docker (from the workspace root, where `docker-compose.yml` lives):
+```bash
+docker compose exec backend /app/create_admin
+```
+
+Or as a one-off container:
+```bash
+docker compose run --rm --entrypoint /app/create_admin backend
+```
+
+Log in through the admin portal at `/admin/login`.
