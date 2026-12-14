@@ -1,18 +1,17 @@
 use lettre::{
-    AsyncTransport, Message,
-    message::header::ContentType,
+    AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
+    message::{Mailbox, header::ContentType},
     transport::smtp::{
         authentication::Credentials,
         client::{Tls, TlsParametersBuilder},
     },
-    AsyncSmtpTransport, Tokio1Executor,
 };
 
 use crate::env;
 
 pub struct Mailer {
     transport: AsyncSmtpTransport<Tokio1Executor>,
-    from: String,
+    from: Mailbox,
 }
 
 impl std::fmt::Debug for Mailer {
@@ -23,7 +22,16 @@ impl std::fmt::Debug for Mailer {
 
 impl Mailer {
     pub fn new() -> Self {
-        let creds = Credentials::new(env::ENV.smtp_username.clone(), env::ENV.smtp_password.clone());
+        let creds = Credentials::new(
+            env::ENV.smtp_username.clone(),
+            env::ENV.smtp_password.clone(),
+        );
+
+        // Authenticate as SMTP_USERNAME but send From SMTP_FROM_EMAIL (for
+        // example a no-reply alias). Parse once so a bad address fails at
+        // startup instead of on every send.
+        let from: Mailbox = sender_mailbox(&env::ENV.smtp_from_name, &env::ENV.smtp_from_email)
+            .expect("SMTP_FROM_EMAIL must be a valid email address");
 
         let tls_params = TlsParametersBuilder::new(env::ENV.smtp_host.clone())
             .build()
@@ -36,10 +44,7 @@ impl Mailer {
             .credentials(creds)
             .build();
 
-        Self {
-            transport,
-            from: env::ENV.smtp_username.clone(),
-        }
+        Self { transport, from }
     }
 
     pub async fn send_listing_approved_email(
@@ -49,13 +54,6 @@ impl Mailer {
         retreat_name: &str,
         temp_password: Option<&str>,
     ) {
-        let from_addr = match self.from.parse() {
-            Ok(addr) => addr,
-            Err(e) => {
-                tracing::error!("Invalid from address '{}': {}", self.from, e);
-                return;
-            }
-        };
         let to_addr = match to_email.parse() {
             Ok(addr) => addr,
             Err(e) => {
@@ -66,7 +64,10 @@ impl Mailer {
 
         let (subject, html_body) = if let Some(password) = temp_password {
             (
-                format!("Your Retreat '{}' Has Been Approved! – My Retreat Nest", retreat_name),
+                format!(
+                    "Your Retreat '{}' Has Been Approved! – My Retreat Nest",
+                    retreat_name
+                ),
                 format!(
                     r#"<!DOCTYPE html>
 <html>
@@ -85,12 +86,19 @@ impl Mailer {
     <p style="margin-top: 24px;">You can manage your retreat from your owner dashboard.</p>
 </body>
 </html>"#,
-                    owner_name, retreat_name, to_email, password, env::ENV.app_url
+                    owner_name,
+                    retreat_name,
+                    to_email,
+                    password,
+                    env::ENV.app_url
                 ),
             )
         } else {
             (
-                format!("Your Retreat '{}' Has Been Approved! – My Retreat Nest", retreat_name),
+                format!(
+                    "Your Retreat '{}' Has Been Approved! – My Retreat Nest",
+                    retreat_name
+                ),
                 format!(
                     r#"<!DOCTYPE html>
 <html>
@@ -104,13 +112,15 @@ impl Mailer {
     <p style="margin-top: 24px;">You have been added as an owner of this retreat.</p>
 </body>
 </html>"#,
-                    owner_name, retreat_name, env::ENV.app_url
+                    owner_name,
+                    retreat_name,
+                    env::ENV.app_url
                 ),
             )
         };
 
         let email = match Message::builder()
-            .from(from_addr)
+            .from(self.from.clone())
             .to(to_addr)
             .subject(subject)
             .header(ContentType::TEXT_HTML)
@@ -118,26 +128,27 @@ impl Mailer {
         {
             Ok(email) => email,
             Err(e) => {
-                tracing::error!("Failed to build listing approved email for {}: {}", to_email, e);
+                tracing::error!(
+                    "Failed to build listing approved email for {}: {}",
+                    to_email,
+                    e
+                );
                 return;
             }
         };
 
         if let Err(e) = self.transport.send(email).await {
-            tracing::error!("Failed to send listing approved email to {}: {}", to_email, e);
+            tracing::error!(
+                "Failed to send listing approved email to {}: {}",
+                to_email,
+                e
+            );
         }
     }
 
     pub async fn send_reset_email(&self, to_email: &str, token: &str) {
         let reset_url = format!("{}/reset-password?token={}", env::ENV.app_url, token);
 
-        let from_addr = match self.from.parse() {
-            Ok(addr) => addr,
-            Err(e) => {
-                tracing::error!("Invalid from address '{}': {}", self.from, e);
-                return;
-            }
-        };
         let to_addr = match to_email.parse() {
             Ok(addr) => addr,
             Err(e) => {
@@ -162,7 +173,7 @@ impl Mailer {
         );
 
         let email = match Message::builder()
-            .from(from_addr)
+            .from(self.from.clone())
             .to(to_addr)
             .subject("Password Reset - My Retreat Nest")
             .header(ContentType::TEXT_HTML)
@@ -173,10 +184,29 @@ impl Mailer {
                 tracing::error!("Failed to build reset email for {}: {}", to_email, e);
                 return;
             }
-            };
+        };
 
         if let Err(e) = self.transport.send(email).await {
             tracing::error!("Failed to send reset email to {}: {}", to_email, e);
         }
+    }
+}
+
+/// Builds the sender mailbox from the configured display name and address.
+fn sender_mailbox(name: &str, email: &str) -> Result<Mailbox, lettre::address::AddressError> {
+    format!("{name} <{email}>").parse()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sender_mailbox_uses_the_configured_name_and_address() {
+        let mailbox = sender_mailbox("My Retreat Nest", "noreply@axominds.com").unwrap();
+        assert_eq!(mailbox.name.as_deref(), Some("My Retreat Nest"));
+        assert_eq!(mailbox.email.to_string(), "noreply@axominds.com");
+
+        assert!(sender_mailbox("My Retreat Nest", "not-an-email").is_err());
     }
 }
