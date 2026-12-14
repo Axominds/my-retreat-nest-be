@@ -2,7 +2,11 @@ target/
 .env
 .git/
 .gitignore
-example.env
+.opencode/
+.DS_Store
+CLAUDE.md
+FEATURES.md
 LICENSE
 README.md
+example.env
 uploads/

@@ -14,6 +14,8 @@ pub struct Env {
     pub smtp_port: u16,
     pub smtp_username: String,
     pub smtp_password: String,
+    pub smtp_from_email: String,
+    pub smtp_from_name: String,
     pub app_url: String,
     pub root_domain: String,
 }
@@ -63,6 +65,14 @@ impl Env {
                 .expect("SMTP_PORT must be a valid port number"),
             smtp_username: env::var("SMTP_USERNAME").expect("SMTP_USERNAME not set"),
             smtp_password: env::var("SMTP_PASSWORD").expect("SMTP_PASSWORD not set"),
+            // The sender identity is independent of the SMTP login: mail is
+            // authenticated as SMTP_USERNAME but sent From SMTP_FROM_EMAIL.
+            smtp_from_email: env::var("SMTP_FROM_EMAIL").expect("SMTP_FROM_EMAIL not set"),
+            smtp_from_name: env::var("SMTP_FROM_NAME")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "My Retreat Nest".to_string()),
             app_url: env::var("APP_URL").expect("APP_URL not set"),
             root_domain: {
                 let explicit: Option<String> = env::var("ROOT_DOMAIN")
@@ -72,8 +82,7 @@ impl Env {
                 match explicit {
                     Some(domain) => domain,
                     None => {
-                        let app_url: String =
-                            env::var("APP_URL").expect("APP_URL not set");
+                        let app_url: String = env::var("APP_URL").expect("APP_URL not set");
                         root_domain_from_app_url(&app_url)
                     }
                 }

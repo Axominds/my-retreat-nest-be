@@ -5,11 +5,9 @@ edition = "2024"
 
 [dependencies]
 # --- Core ---
-anyhow = "1.0.104"
 chrono = "0.4.45"
 dotenvy = "0.15.7"
 once_cell = "1.21.4"
-const-str = "1.1.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 validator = { version = "0.21.0", features = ["derive"] }
@@ -20,7 +18,6 @@ sha2 = "0.10.9"
 # --- Async runtime ---
 tokio = { version = "1.53.1", features = [
     "fs",
-    "io-std",
     "io-util",
     "macros",
     "rt-multi-thread",
@@ -28,7 +25,6 @@ tokio = { version = "1.53.1", features = [
 
 # --- Web framework ---
 axum = { version = "0.8.9", features = ["multipart"] }
-tower = "0.5.3"
 tower-http = { version = "0.7.0", features = [
     "catch-panic",
     "compression-gzip",
@@ -38,16 +34,21 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 
 # --- ORM & Database ---
-sea-orm = { version = "2.0.0", features = [
+sea-orm = { version = "2.0.0", default-features = false, features = [
+    "macros",
     "runtime-tokio-rustls",
     "sqlx-postgres",
+    "with-chrono",
+    "with-json",
+    "with-rust_decimal",
+    "with-uuid",
 ] }
 migration = { path = "migration" }
 
 # --- Email ---
 lettre = { version = "0.11", default-features = false, features = [
     "smtp-transport",
-    "tokio1-native-tls",
+    "tokio1-rustls-tls",
     "builder",
 ] }
 
@@ -66,7 +67,7 @@ default = []
 members = ["migration", "."]
 
 [dev-dependencies]
-watch = "0.2.3"
+tower = "0.5.3"
 
 # ===========================
 # Performance Profiles

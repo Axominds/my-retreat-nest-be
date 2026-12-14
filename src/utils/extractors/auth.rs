@@ -247,6 +247,10 @@ impl AuthUserOrAdmin {
         self.0.user_id()
     }
 
+    pub fn user(&self) -> &UserModel {
+        self.0.user()
+    }
+
     pub fn is_admin(&self) -> bool {
         self.0.is_admin()
     }
