@@ -22,11 +22,12 @@ use crate::{
     },
     env,
     serializers::auth::{
-        ForgotPasswordSerializer, LoginResponseSerializer, LoginSerializer, LogoutSerializer,
-        RefreshSerializer, ResetPasswordSerializer, TokenClaim,
+        ChangePasswordSerializer, ForgotPasswordSerializer, LoginResponseSerializer,
+        LoginSerializer, LogoutSerializer, RefreshSerializer, ResetPasswordSerializer, TokenClaim,
     },
     state::AppState,
     utils::{
+        extractors::auth::AuthUserOrAdmin,
         jwt::{
             generate_access_token, generate_refresh_token, get_refresh_token_claim,
             hash_refresh_jti,
@@ -476,13 +477,69 @@ async fn reset_password(
         .build())
 }
 
+async fn change_password(
+    State(state): State<AppState>,
+    AuthUserOrAdmin(auth): AuthUserOrAdmin,
+    Json(payload): Json<ChangePasswordSerializer>,
+) -> Result<Response<Body>, Response<Body>> {
+    payload
+        .validate()
+        .map_err(|e| to_error_response(e, StatusCode::BAD_REQUEST))?;
+
+    let user = auth.user().clone();
+    let user_id: i64 = user.user_id;
+
+    let current_matched: bool = check_password(&payload.current_password, &user.password)
+        .await
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
+    if !current_matched {
+        // 400 (not 401) so the frontend does not attempt a silent token refresh
+        // and retry a request that will always fail on the same password.
+        return Err(to_error_response_with_message(
+            "Current password is incorrect.",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+
+    let same_as_current: bool = check_password(&payload.new_password, &user.password)
+        .await
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
+    if same_as_current {
+        return Err(to_error_response_with_message(
+            "New password must be different from the current password.",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+
+    let hashed_password: String = create_password(&payload.new_password)
+        .await
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
+
+    let mut user_active_model = user.into_active_model();
+    user_active_model.password = Set(hashed_password);
+    user_active_model
+        .update(&state.database)
+        .await
+        .map_err(|e| to_error_response(e, StatusCode::INTERNAL_SERVER_ERROR))?;
+
+    // A password change invalidates every existing session, including other
+    // devices and other portals. The client signs out and re-authenticates.
+    revoke_all_user_sessions(&state, user_id).await?;
+
+    Ok(CustomResponse::<(), ()>::builder(())
+        .message("Password changed successfully. Please sign in again.")
+        .status_code(StatusCode::OK)
+        .build())
+}
+
 pub fn auth_router() -> Router<AppState> {
     let router = Router::new()
         .route("/auth/login/", post(login))
         .route("/auth/refresh/", post(refresh))
         .route("/auth/logout/", post(logout))
         .route("/auth/forgot-password/", post(forgot_password))
-        .route("/auth/reset-password/", post(reset_password));
+        .route("/auth/reset-password/", post(reset_password))
+        .route("/auth/change-password/", post(change_password));
     return router;
 }
 
